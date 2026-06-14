@@ -460,8 +460,10 @@ export function PlatformerGame() {
     if (gameRef.current) return;
     if (!containerRef.current) return;
 
-    import("phaser").then((Phaser) => {
-      if (gameRef.current) return;
+    let aborted = false;
+
+    import("phaser").then(async (Phaser) => {
+      if (aborted || gameRef.current) return;
 
       // ── Room visual themes + platform layouts ─────────────────────────────────
       type PlatformDef = { xFrac: number; yAbove: number; w: number };
@@ -1382,6 +1384,7 @@ export function PlatformerGame() {
     });
 
     return () => {
+      aborted = true;
       if (gameRef.current) {
         (gameRef.current as { destroy: (r: boolean) => void }).destroy(true);
         gameRef.current = null;
