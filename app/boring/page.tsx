@@ -176,7 +176,8 @@ export default function Boring() {
               <p>
                 I&apos;m an AI engineer in the SF Bay Area. Northeastern CS, then
                 production work for Fortune 500s and county governments. These
-                days I&apos;m building projects that solve problems for friends
+                days I&apos;m working as a software engineer — AI agents @
+                LiveFlow, and building projects that solve problems for friends
                 and family.
               </p>
               <p>

@@ -43,7 +43,8 @@ function ModalContent({ id }: { id: string }) {
       <p style={s.p}>
         AI engineer in the SF Bay Area. Northeastern CS, then production
         work for Fortune 500s and county governments. These days I&apos;m
-        building projects that solve problems for friends and family.
+        working as a software engineer — AI agents @ LiveFlow, and building
+        projects that solve problems for friends and family.
       </p>
       <p style={s.p}>
         <a href="mailto:rflores3113@gmail.com" style={{ color: "#5dcaa5" }}>
