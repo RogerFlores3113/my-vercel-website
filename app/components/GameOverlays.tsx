@@ -195,6 +195,7 @@ export function ModalContent({ id }: { id: string }) {
   if (id === "about") return (
     <>
       <p className="gm-p">
+        Building{" "}
         <a href="https://podium.rogerflores.dev/" target="_blank" rel="noopener noreferrer">Podium</a>
         {", "}
         <a href="https://experiments.rogerflores.dev/" target="_blank" rel="noopener noreferrer">Experiments</a>
@@ -449,6 +450,13 @@ export function TouchControls({
       <div className="gm-touch gm-touch--left">
         <button aria-label="Move left"  className="px-touch" {...hold("left")}><PixelArrow dir="left" /></button>
         <button aria-label="Move right" className="px-touch" {...hold("right")}><PixelArrow dir="right" /></button>
+      </div>
+      {/* Landscape phones only (CSS): the contacts, between the two clusters.
+          The stone row with the framed badges is below the view there. */}
+      <div className="gm-touch gm-touch--dock">
+        <a className="px-dock px-dock--linkedin" href={LINKEDIN_URL} target="_blank" rel="noopener noreferrer" aria-label="LinkedIn" />
+        <a className="px-dock px-dock--github" href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub" />
+        <a className="px-dock px-dock--email" href="mailto:rflores3113@gmail.com" aria-label="Email" />
       </div>
       {/* Right cluster: action (read sign / open link) + jump */}
       <div className="gm-touch gm-touch--right">

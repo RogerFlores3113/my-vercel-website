@@ -411,7 +411,8 @@ a {
 }
 
 .px-key:focus-visible,
-.px-touch:focus-visible {
+.px-touch:focus-visible,
+.px-dock:focus-visible {
   outline: 3px solid #ffd98a;
   outline-offset: 4px;
 }
@@ -862,6 +863,34 @@ a {
 .px-touch--jump:active {
   filter: sepia(0.55) saturate(1.5) brightness(0.88);
 }
+
+/* Contact dock: landscape phones only, centred between the two button
+   clusters (the in-world stone row is below the view there). 32px badges at
+   2x, like the in-world badges. */
+.gm-touch--dock {
+  display: none;
+  left: 50%;
+  transform: translateX(-50%);
+  gap: 12px;
+}
+
+@media (orientation: landscape) and (max-height: 499px) {
+  .gm-touch--dock { display: flex; }
+}
+
+.px-dock {
+  display: block;
+  width: 64px;
+  height: 64px;
+  background: no-repeat center / 64px 64px;
+  image-rendering: pixelated;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.px-dock:active { transform: translateY(2px); filter: brightness(0.85); }
+.px-dock--linkedin { background-image: url(/game/ui/badge-linkedin-32.png); }
+.px-dock--github   { background-image: url(/game/ui/badge-github-32.png); }
+.px-dock--email    { background-image: url(/game/ui/badge-email-32.png); }
 
 .gm-pause {
   position: fixed;
