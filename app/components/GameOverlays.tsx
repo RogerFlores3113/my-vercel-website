@@ -115,7 +115,7 @@ export function ModalContent({ id }: { id: string }) {
       <p className="gm-p">
         AI engineer in the SF Bay Area. Northeastern CS, then production
         work for Fortune 500s and county governments. These days I&apos;m
-        working as a software engineer — AI agents @ LiveFlow, and building
+        working as a software engineer (AI agents @ LiveFlow), and building
         projects that solve problems for friends and family.
       </p>
       <p className="gm-p">
@@ -195,25 +195,18 @@ export function ModalContent({ id }: { id: string }) {
   if (id === "about") return (
     <>
       <p className="gm-p">
-        AI engineer in the SF Bay Area. Northeastern CS, then production work
-        for Fortune 500s and county governments. These days I&apos;m working as
-        a software engineer — AI agents @ LiveFlow, and building projects that
-        solve problems for friends and family.
-      </p>
-      <p className="gm-p">
-        I do the whole stack. I love helping other people and I&apos;m proud
-        of what I do, but I try not to take myself too seriously while doing so.
-        I enjoy rock climbing, learning to fly, and slightly-too-long board
-        games. And puns, of course.
-      </p>
-      <p className="gm-p gm-eyebrow">Now</p>
-      <p className="gm-p">
         <a href="https://podium.rogerflores.dev/" target="_blank" rel="noopener noreferrer">Podium</a>
         {", "}
         <a href="https://experiments.rogerflores.dev/" target="_blank" rel="noopener noreferrer">Experiments</a>
         {", and "}
         <a href={githubRepo("search")} target="_blank" rel="noopener noreferrer">Search</a>
         {"."}
+      </p>
+      <p className="gm-p">
+        I do the whole stack. I love helping other people and I&apos;m proud
+        of what I do, but I try not to take myself too seriously while doing so.
+        I enjoy rock climbing, learning to fly, and slightly-too-long board
+        games. And puns, of course.
       </p>
       <p className="gm-p gm-eyebrow">Off the clock</p>
       <p className="gm-p">
@@ -329,7 +322,7 @@ export function Modal({ modalId, onClose, isTouch }: { modalId: string; onClose:
   const titles: Record<string, string> = {
     landing:  "Roger Flores",
     projects: "Projects",
-    about:    "About",
+    about:    "Now",
     reading:  "Reading",
   };
   const dialogRef = useRef<HTMLDivElement>(null);

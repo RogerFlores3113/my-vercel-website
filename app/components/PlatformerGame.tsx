@@ -184,6 +184,54 @@ function glyphPhase(font: string, ch: string): number {
   return best;
 }
 
+// Hand-drawn glyphs (text-resolution rows, '#' = ink) for letters that the
+// threshold breaks at this size: Pixelify's "a" has a 1px foot that comes
+// loose from the bowl and reads as "o.", its "T" curls at both ends and reads
+// as "7", and its apostrophe slants like a backtick. Column 0 is the original
+// glyph's left ink edge; `top` is how many rows above the baseline row 0 sits
+// (x-height 10, cap height 14).
+const GLYPH_BITMAPS: Record<string, { top: number; rows: string[] }> = {
+  a: { top: 10, rows: [
+    "..########..",
+    "..########..",
+    "###.....##..",
+    "##......##..",
+    "##......##..",
+    "##......##..",
+    "##......##..",
+    "##......##..",
+    "..##########",
+    "..##########",
+  ] },
+  T: { top: 14, rows: [
+    "##########",
+    "##########",
+    ...Array.from({ length: 12 }, () => "....##...."),
+  ] },
+  "'": { top: 14, rows: ["##", "##", "##", "##", "##", "##"] },
+};
+// Left ink edge of a glyph drawn at its phase, in text px from the pen.
+const inkLeftCache = new Map<string, number>();
+function glyphInkLeft(font: string, ch: string): number {
+  const k = `${font}|${ch}`;
+  let v = inkLeftCache.get(k);
+  if (v !== undefined) return v;
+  const size = TEXT_PX * TR, cw = size * 2, chh = size * 2;
+  const c = document.createElement("canvas");
+  c.width = cw; c.height = chh;
+  const ctx = c.getContext("2d", { willReadFrequently: true })!;
+  ctx.font = `${size}px ${font}`;
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#fff";
+  ctx.fillText(ch, 4 + glyphPhase(font, ch), size * 1.4);
+  const d = ctx.getImageData(0, 0, cw, chh).data;
+  v = 0;
+  outer: for (let x = 0; x < cw; x++) for (let y = 0; y < chh; y++)
+    if (d[(y * cw + x) * 4 + 3] >= 128) { v = x - 4; break outer; }
+  inkLeftCache.set(k, v);
+  return v;
+}
+
 function rasterPixelText(font: string, text: string, o: PixelTextOpts = {}): PixelText {
   const ASC = TEXT_ASC * TR, LINE = TEXT_LINE * TR, M = 2 * TR;
   const scratch = document.createElement("canvas");
@@ -244,12 +292,24 @@ function rasterPixelText(font: string, text: string, o: PixelTextOpts = {}): Pix
   lines.forEach((ln, i) => {
     let x = (o.align === "center" ? Math.floor((maxW - lw[i]) / (2 * TR)) * TR : 0);
     const base = M + extra + i * LINE + ASC;
-    for (const ch of ln) {
+    const chars = [...ln];
+    chars.forEach((ch, j) => {
       const a = adv(ch);
-      const ph = glyphPhase(font, ch);
-      ctx.fillText(ch, M + x + ph, base + dyAt(x + a / 2));
+      // On a tilted board each glyph steps by itself, which can drop a capital
+      // to x-height next to its neighbour ("Projects" read as "projects"): a
+      // capital steps with the letter after it.
+      const nx = chars[j + 1];
+      const dy = /[A-Z]/.test(ch) && nx && /[a-z]/.test(nx)
+        ? dyAt(x + a + adv(nx) / 2) : dyAt(x + a / 2);
+      const bm = GLYPH_BITMAPS[ch];
+      if (bm) {
+        const gx = M + x + glyphInkLeft(font, ch), gy = base + dy - bm.top;
+        bm.rows.forEach((row, r) => {
+          for (let q = 0; q < row.length; q++) if (row[q] === "#") ctx.fillRect(gx + q, gy + r, 1, 1);
+        });
+      } else ctx.fillText(ch, M + x + glyphPhase(font, ch), base + dy);
       x += a;
-    }
+    });
   });
   const src = ctx.getImageData(0, 0, W, H).data;
   const mask = new Uint8Array(W * H);
@@ -378,7 +438,7 @@ type TouchState = { left: boolean; right: boolean; jumpQueued: boolean; actionQu
 // Signs whose modal has been opened this session (drives the "unread" marker).
 const READ_SIGNS = new Set<string>();
 // One-time things that should not repeat when walking back into a room.
-const SESSION = { nudged: false, touchHudFaded: false };
+const SESSION = { nudged: false, touchHudFaded: false, moreHinted: false };
 
 // ─── PlatformerGame ────────────────────────────────────────────────────────────
 export function PlatformerGame() {
@@ -488,7 +548,13 @@ export function PlatformerGame() {
       // `top` is a plank's walking surface, px above the grass line. A jump
       // clears ~90px (JUMP_VY 600, gravity 2000), so each step up is <= 76.
       type X = [number, number];
-      type PlatformDef = { x: X; top: number; w: number; bare?: boolean };
+      // `tree` planks move with the hero tree when it is sunk (see create());
+      // `support` draws what holds a plank up: a wooden post down to the grass,
+      // or a branch stub reaching back to the trunk on the left or right.
+      type PlatformDef = {
+        x: X; top: number; w: number; bare?: boolean; tree?: boolean;
+        support?: "post" | "stub-l" | "stub-r";
+      };
       type SignDef   = { x: X; modalId: string };
       type SocialDef = { xFrac: number; url: string; label: string };
       type RoomTheme = {
@@ -508,53 +574,46 @@ export function PlatformerGame() {
       const THEMES: RoomTheme[] = [
         { // 0 grove — the hero rhododendron at misty dawn
           name: "grove",
-          spawn: { x: [0.5, -40], top: 274 },
+          spawn: { x: [0.5, -10], top: 286 },
           platforms: [
-            // A low hop in the bamboo by the prayer flags
-            { x: [0, 72],      top: 66,  w: 84 },
-            // Left route into the crown: root step, branch fork, left dome
-            { x: [0.5, -176],  top: 68,  w: 80 },
-            { x: [0.5, -108],  top: 142, w: 96 },
-            { x: [0.5, -186],  top: 212, w: 84 },
-            // Fork between the lower and middle tiers (spawn)
-            { x: [0.5, -40],   top: 274, w: 110 },
-            // Right route: root step, branch, right dome, inner branch
-            { x: [0.5, 170],   top: 70,  w: 64 },
-            { x: [0.5, 132],   top: 146, w: 92 },
-            { x: [0.5, 194],   top: 216, w: 80 },
-            { x: [0.5, 128],   top: 286, w: 80 },
-            // Middle tier, then the perch under the top dome
-            { x: [0.5, 62],    top: 344, w: 90 },
-            { x: [0.5, -22],   top: 408, w: 104 },
+            // A low hop in the bamboo by the prayer flags, on a stake
+            { x: [0, 72],      top: 66,  w: 84, support: "post" },
+            // Up the tree, zigzagging round the trunk (each step <= 72):
+            // the root mound, the low left branch, the right dome, the fork
+            // (spawn), the middle tier and the perch in the top dome.
+            { x: [0.5, 72],    top: 76,  w: 60,  tree: true },
+            { x: [0.5, -60],   top: 148, w: 80,  tree: true, support: "stub-r" },
+            { x: [0.5, 110],   top: 218, w: 72,  tree: true, support: "stub-l" },
+            { x: [0.5, -10],   top: 286, w: 96,  tree: true },
+            { x: [0.5, 78],    top: 354, w: 84,  tree: true, support: "stub-l" },
+            { x: [0.5, -24],   top: 418, w: 100, tree: true, support: "stub-r" },
           ],
           signs: [
             { x: [0.5, -360], modalId: "landing"  },
             { x: [0.5, 290],  modalId: "projects" },
           ],
           socials: SOCIALS,
-          exit: { to: 1, side: "right", label: "Now\nReading" },
+          exit: { to: 1, side: "right", label: "Lakeshore" },
         },
         { // 1 lakeshore — a pavilion by the water
           name: "lakeshore",
           platforms: [
             // The plinth and the two roofs are added from SHRINE_TIERS (tops 48,
-            // 268, 328). Either side climbs to the lower roof by its eave:
-            { x: [0.5, -240],  top: 116, w: 64 },
-            { x: [0.5, -214],  top: 182, w: 64 },
+            // 268, 328). Either side climbs to the lower roof by its eave, up
+            // two planks on stilts:
+            { x: [0.5, -240],  top: 116, w: 64, support: "post" },
+            { x: [0.5, -214],  top: 182, w: 64, support: "post" },
             { x: [0.5, -176],  top: 236, w: 56 },   // on the left eave tip
-            { x: [0.5, 240],   top: 116, w: 64 },
-            { x: [0.5, 214],   top: 182, w: 64 },
+            { x: [0.5, 240],   top: 116, w: 64, support: "post" },
+            { x: [0.5, 214],   top: 182, w: 64, support: "post" },
             { x: [0.5, 182],   top: 236, w: 56 },   // right eave tip, clear of the lantern
-            // Ledges out over the two signs
-            { x: [0.5, -360],  top: 232, w: 92 },
-            { x: [0.5, 330],   top: 236, w: 88 },
           ],
           signs: [
             { x: [0.5, -380], modalId: "about"   },
             { x: [0.5, 400],  modalId: "reading" },
           ],
           socials: SOCIALS,
-          exit: { to: 0, side: "left", label: "About Me\nProjects" },
+          exit: { to: 0, side: "left", label: "Grove" },
         },
       ];
       const atX = (x: X, width: number) => Math.round(x[0] * width + x[1]);
@@ -597,6 +656,21 @@ export function PlatformerGame() {
         private socialCues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null } =
           { left: null, right: null };
         private socialCueY = 0;
+        // Builds (once) a plated cue texture for a label; set in create().
+        private cueTex: ((key: string, s: string) => void) | null = null;
+        // The exit signpost: board centre and extent (world x), its chevron
+        // and its keycap.
+        private exitPost: {
+          x: number; l: number; r: number;
+          chevron: Phaser.GameObjects.Image; hint: Phaser.GameObjects.Image; shown: boolean;
+        } | null = null;
+        // Native px the hero tree is sunk into the grass (tall views).
+        private treeSink = 0;
+        // The shrine's top roof: its finial's x and the roof plank's surface
+        // (world). The panda shuffles off the finial before sitting there.
+        private finial: { x: number; y: number } | null = null;
+        private roomStart = 0;
+        private hintUntil = 0;
         // Social badges
         private socialLinks: Array<{ x: number; url: string; label: string }> = [];
         private activeSocial = -1;
@@ -682,6 +756,12 @@ export function PlatformerGame() {
           this.edgeCues       = { left: null, right: null };
           this.socialCues     = { left: null, right: null };
           this.socialCueY     = 0;
+          this.cueTex         = null;
+          this.exitPost       = null;
+          this.treeSink       = 0;
+          this.finial         = null;
+          this.roomStart      = 0;
+          this.hintUntil      = 0;
           this.socialLinks    = [];
           this.activeSocial   = -1;
           this.hud            = null;
@@ -754,6 +834,17 @@ export function PlatformerGame() {
               ct.context.imageSmoothingEnabled = false;
               ct.context.drawImage(src, 0, 0, PANDA_SRC_W, PANDA_H, 0, dy, PANDA_SRC_W, PANDA_H);
               ct.refresh();
+              // Sitting: an in-breath copy with everything above the paws one
+              // row higher (row CUT-1 is repeated), swapped in by update().
+              if (name === "Sit") {
+                const CUT = 39;
+                const cb = this.textures.createCanvas(`${key}-b`, PANDA_W, PANDA_H);
+                if (!cb) continue;
+                cb.context.imageSmoothingEnabled = false;
+                cb.context.drawImage(src, 0, CUT - 1, PANDA_SRC_W, PANDA_H - CUT + 1, 0, dy + CUT - 1, PANDA_SRC_W, PANDA_H - CUT + 1);
+                cb.context.drawImage(src, 0, 0, PANDA_SRC_W, CUT, 0, dy - 1, PANDA_SRC_W, CUT);
+                cb.refresh();
+              }
             }
           }
           if (this.anims.exists("Idle")) return; // already built by a prior scene
@@ -860,6 +951,105 @@ export function PlatformerGame() {
           return this.canvasTexture(key, c);
         }
 
+        // Exit marker for the signposts: a chunky cream chevron with a dark
+        // outline, pointing the way out (7x11 px, drawn), so a post never
+        // looks like a sign with something to read.
+        private chevronTexture(dir: "left" | "right"): string {
+          const key = `exit-chevron-${dir}`;
+          if (this.textures.exists(key)) return key;
+          // A double chevron (">>"), so it reads as "this way" at a glance.
+          const rows = [
+            "##...##....", "###..###...", ".###..###..", "..###..###.", "...###..###",
+            "..###..###.", ".###..###..", "###..###...", "##...##....",
+          ];
+          const RW = rows[0].length, W = RW + 2, H = rows.length + 2;
+          const ink = (x: number, y: number) => {
+            const r = rows[y - 1], q = dir === "right" ? x - 1 : W - 2 - x;
+            return y >= 1 && y <= rows.length && q >= 0 && q < RW && r[q] === "#";
+          };
+          const c = document.createElement("canvas");
+          c.width = W; c.height = H;
+          const ctx = c.getContext("2d")!;
+          for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+            let col: string | null = null;
+            if (ink(x, y)) col = y >= 6 ? "#d8c79a" : CREAM;          // shaded lower stroke
+            else if (ink(x - 1, y) || ink(x + 1, y) || ink(x, y - 1) || ink(x, y + 1)) col = OUTLINE;
+            if (col) { ctx.fillStyle = col; ctx.fillRect(x, y, 1, 1); }
+          }
+          return this.canvasTexture(key, c);
+        }
+
+        // Wooden stake under a plank, down to the grass (native px; hN rows),
+        // with a brace on each side up to the plank's underside. Colours are
+        // the plank's own (tiles/platform.png).
+        private postTexture(hN: number): string {
+          const key = `post-${hN}`;
+          if (this.textures.exists(key)) return key;
+          const W = 17, mid = 8;
+          const body = new Map<string, string>();
+          const put = (x: number, y: number, col: string) => body.set(`${x},${y}`, col);
+          for (let y = 0; y < hN; y++) {
+            const band = y > 4 && y % 16 === 10;
+            put(mid - 1, y, band ? "#5b4e3c" : "#8c7956");
+            put(mid,     y, band ? "#423429" : "#776649");
+            put(mid + 1, y, band ? "#382625" : "#5b4e3c");
+          }
+          for (let i = 0; i < 6; i++) for (const sgn of [-1, 1]) {
+            put(mid + sgn * (2 + i), 7 - i, "#87745a");
+            put(mid + sgn * (2 + i), 8 - i, "#5b4e3c");
+          }
+          // A little moss where the post meets the plank.
+          for (const [x, y] of [[mid - 1, 0], [mid, 1], [mid - 1, 2], [mid + 1, 0]] as const) put(x, y, "#4a6121");
+          const c = document.createElement("canvas");
+          c.width = W; c.height = hN;
+          const ctx = c.getContext("2d")!;
+          for (let y = 0; y < hN; y++) for (let x = 0; x < W; x++) {
+            const col = body.get(`${x},${y}`);
+            const near = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]].some(([a, b]) => body.has(`${a},${b}`));
+            const fill = col ?? (near && y > 0 ? "#2e2220" : null);
+            if (fill) { ctx.fillStyle = fill; ctx.fillRect(x, y, 1, 1); }
+          }
+          return this.canvasTexture(key, c);
+        }
+
+        // A short branch stub under a tree plank, reaching down and back to the
+        // trunk (dir +1: the trunk is to the right). Bark colours from the tree.
+        private stubTexture(dir: 1 | -1): string {
+          const key = `stub-${dir}`;
+          if (this.textures.exists(key)) return key;
+          const L = 13, W = L + 2, H = L + 7;
+          const body = new Map<string, string>();
+          for (let i = 0; i < L; i++) {
+            const t = i < 6 ? 4 : 3;
+            const x = dir > 0 ? 1 + i : W - 2 - i;
+            for (let r = 0; r < t; r++)
+              body.set(`${x},${1 + i + r}`, r === 0 ? "#6e5b43" : r === 1 ? "#4a3f33" : "#2b2729");
+          }
+          const c = document.createElement("canvas");
+          c.width = W; c.height = H;
+          const ctx = c.getContext("2d")!;
+          for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+            const col = body.get(`${x},${y}`);
+            const near = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]].some(([a, b]) => body.has(`${a},${b}`));
+            const fill = col ?? (near ? "#0b0c0b" : null);
+            if (fill) { ctx.fillStyle = fill; ctx.fillRect(x, y, 1, 1); }
+          }
+          return this.canvasTexture(key, c);
+        }
+
+        // Transparent rows above a texture's highest opaque pixel (native px).
+        private topPad(key: string): number {
+          const src = this.textures.get(key).getSourceImage() as HTMLImageElement | HTMLCanvasElement;
+          const c = document.createElement("canvas");
+          c.width = src.width; c.height = src.height;
+          const ctx = c.getContext("2d", { willReadFrequently: true })!;
+          ctx.drawImage(src, 0, 0);
+          const a = ctx.getImageData(0, 0, c.width, c.height).data;
+          for (let y = 0; y < c.height; y++)
+            for (let x = 0; x < c.width; x++) if (a[(y * c.width + x) * 4 + 3] > 0) return y;
+          return 0;
+        }
+
         // Transparent rows under a texture's lowest opaque pixel (native px), read
         // from its alpha so every prop sits on the grass line whatever its art.
         private padCache = new Map<string, number>();
@@ -891,9 +1081,11 @@ export function PlatformerGame() {
           const t = rasterPixelText(PIXEL_FONT, label, { align: "center" });
           const src = this.textures.get(`sign-arrow-${dir}`).getSourceImage() as HTMLImageElement;
           const W0 = src.width, H0 = src.height;
-          // 1. Taller: repeat the middle plank's rows in the board columns and
-          // the tip row in the arrowhead columns; everything below moves down.
-          const K = sp.plankRows[1] - sp.plankRows[0] + 1;
+          // 1. Taller (two-line labels only): repeat the middle plank's rows in
+          // the board columns and the tip row in the arrowhead columns;
+          // everything below moves down.
+          const nLines = label.split("\n").length;
+          const K = nLines > 1 ? sp.plankRows[1] - sp.plankRows[0] + 1 : 0;
           const tall = document.createElement("canvas");
           tall.width = W0; tall.height = H0 + K;
           const tc = tall.getContext("2d")!;
@@ -935,11 +1127,11 @@ export function PlatformerGame() {
             for (let y = h - 1; y >= 0; y--) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 0) return h - 1 - y;
             return 0;
           })();
-          // Label centred on the clear face; two lines fill the grown board.
+          // Label centred on the clear face (and on the board's rows).
           const fl = sp.face[0], fr = sp.face[1] + n;
           const lx = (fl + fr) / 2;
           const midRow = (sp.band[0] + sp.band[1] + K) / 2;       // board centre row
-          const ly = midRow - TEXT_LINE / 2 - 0.5;                 // first line's cap centre
+          const ly = midRow - (nLines - 1) * TEXT_LINE / 2 - 0.5;  // first line's cap centre
           const hi = upscaleArt(art);
           const tx = Math.round((lx - t.w / 2) * TR), ty = Math.round((ly - t.capMid) * TR);
           hi.getContext("2d")!.drawImage(t.canvas, tx, ty);
@@ -1000,6 +1192,7 @@ export function PlatformerGame() {
 
           // Idle/joke timer starts now, not at 0 (time.now is already large).
           this.lastInputTime = this.time.now;
+          this.roomStart = this.time.now;
 
           // ── Depth order (back → front) ─────────────────────────────────────────
           const D_FAR = 0, D_MID = 1, D_NEAR = 3, D_TREE = 4, D_BGPROP = 5,
@@ -1075,7 +1268,18 @@ export function PlatformerGame() {
 
           if (!lake) {
             // ── Grove: hero tree (rhododendron) in the middle, planks in its branches
-            tree = onGround("hero-tree", c, D_TREE, 4);
+            // Tall views (1920x1080 at 1.5x, phones) would push the crown up
+            // under the HUD: sink the tree (its root mound goes behind the
+            // grass row) until ~40 screen px of sky stay above the crown for
+            // the birds. The tree planks move with it.
+            {
+              const hudBottom = touchLike && SESSION.touchHudFaded ? 0 : (touchLike ? 12 : 10) + 15 * S;
+              const th = (this.textures.get("hero-tree").getSourceImage() as HTMLImageElement).height;
+              const crownTop = groundY + 4 * S - (th - this.topPad("hero-tree") - this.bottomPad("hero-tree")) * S;
+              const need = (hudBottom + 40) / this.zoom;
+              this.treeSink = Math.max(0, Math.min(16, Math.ceil((need - crownTop) / S)));
+            }
+            tree = onGround("hero-tree", c, D_TREE, 4 + this.treeSink);
             // Bamboo grove with prayer flags strung between two clumps (left
             // edge), and one clump behind the exit post (right edge).
             const flagsX = Math.round(Math.max(48, width * 0.035)) + 101;
@@ -1084,7 +1288,12 @@ export function PlatformerGame() {
             this.add.image(flagsX, groundY - 236, "prayer-flags")
               .setOrigin(0.5, 0).setScale(S).setDepth(D_BGPROP + 0.1);
             bamboo(width - 44, "a", true);
-            lanterns.push(onGround("stone-lantern", c + 430, D_BGPROP));
+            // Stone lantern between the Projects sign and the exit post, where
+            // there is room for it (not in a 1280-wide world).
+            {
+              const lx = Math.min(c + 430, width - 250);
+              if (lx >= c + 410) lanterns.push(onGround("stone-lantern", lx, D_BGPROP));
+            }
             cover.push(
               ["fern-a",     flagsX - 150, false],
               ["rocks",      flagsX + 10,  false],
@@ -1105,6 +1314,7 @@ export function PlatformerGame() {
             const sh = this.textures.get("shrine").getSourceImage() as HTMLImageElement;
             for (const tier of SHRINE_TIERS) {
               const surfaceY = shrine.y - (sh.height - tier.row) * S;
+              if (tier === SHRINE_TIERS[SHRINE_TIERS.length - 1]) this.finial = { x: c, y: surfaceY };
               tierPlanks.push({ x: [0, c], top: groundY - surfaceY,
                 w: Math.round(sh.width * tier.wFrac) * S, bare: tier.bare });
             }
@@ -1170,7 +1380,9 @@ export function PlatformerGame() {
                 "WASD / Arrows move · SHIFT sprint · ENTER read signs · ESC pause",
                 { origin: [0.5, 0], key: "hud-desktop", plate: { padX: 5 } });
             }
-            this.hud.setDepth(D_UI).setScrollFactor(0);
+            // Drawn at 1x under the camera zoom, like at 1440 (and shorter, so
+            // the sky above the tree crown stays open on 1920x1080).
+            this.hud.setDepth(D_UI).setScrollFactor(0).setScale(S / TR / this.zoom);
           }
 
           // ── Animations ────────────────────────────────────────────────────────
@@ -1186,7 +1398,8 @@ export function PlatformerGame() {
           const PLAT_H = 28; // physics body height (unchanged feel)
           for (const def of [...theme.platforms, ...tierPlanks]) {
             const px = atX(def.x, width);
-            const py = groundY - def.top + PLAT_H / 2;
+            const surface = groundY - (def.tree ? def.top - this.treeSink * S : def.top);
+            const py = surface + PLAT_H / 2;
             // Invisible physics body
             const body = this.add.rectangle(px, py, def.w, PLAT_H, 0x000000, 0);
             this.physics.add.existing(body, true);
@@ -1201,6 +1414,42 @@ export function PlatformerGame() {
             const tex = this.plankTexture(Math.round(def.w / S));
             this.add.image(px, py - PLAT_H / 2 - S, tex)
               .setOrigin(0.5, 0).setScale(S).setDepth(D_PLATFORM);
+            // Tree planks: the tree's own pixels over the last few columns of
+            // each end, so the plank tucks into the foliage (or behind a
+            // branch) instead of lying on top of it.
+            if (def.tree && tree) {
+              const tl = tree.getTopLeft();
+              const tt = this.textures.get("hero-tree");
+              const src = tt.getSourceImage() as HTMLImageElement;
+              const TUCK = 4, ROWS = 10;
+              const r0 = Math.round((surface - S - tl.y) / S);
+              for (const endX of [px - def.w / 2, px + def.w / 2 - TUCK * S]) {
+                const q0 = Math.max(0, Math.min(src.width - TUCK, Math.round((endX - tl.x) / S)));
+                if (r0 < 0 || r0 + ROWS > src.height) continue;
+                const fname = `tuck-${q0}-${r0}`;
+                if (!tt.has(fname)) {
+                  tt.add(fname, 0, q0, r0, TUCK, ROWS);
+                  // add() makes the first added frame the texture's default;
+                  // keep the whole tree as the default for the next visit.
+                  tt.firstFrame = "__BASE";
+                }
+                this.add.image(tl.x + q0 * S, tl.y + r0 * S, "hero-tree", fname)
+                  .setOrigin(0, 0).setScale(S).setDepth(D_PLATFORM + 0.1);
+              }
+            }
+            // What holds it up. The plank's boards end 7 native rows under
+            // its walking surface; supports tuck in behind them.
+            const under = surface + 6 * S;
+            if (def.support === "post") {
+              const hN = Math.ceil((groundY + 6 * S - under) / S);
+              this.add.image(Math.round(px / S) * S, under, this.postTexture(hN))
+                .setOrigin(0.5, 0).setScale(S).setDepth(D_COVER - 0.2);
+            } else if (def.support) {
+              const dir = def.support === "stub-r" ? 1 : -1;
+              const sx = Math.round((px - dir * def.w / 4) / S) * S;
+              this.add.image(sx, under - 2 * S, this.stubTexture(dir))
+                .setOrigin(dir > 0 ? 0 : 1, 0).setScale(S).setDepth(D_PLATFORM - 0.5);
+            }
           }
 
           // ── Signs (modal triggers) ────────────────────────────────────────────
@@ -1255,10 +1504,12 @@ export function PlatformerGame() {
             this.signHintShown.push(false);
           }
           // ── Exit signpost to the other room, at this room's open edge ─────────
+          // The board names the other room and points at the edge. A bobbing
+          // chevron above it (never the "!" of a readable sign) shows the way;
+          // standing at the post shows the keycap, and pressing it walks there.
           {
             const ex = theme.exit;
             const a = this.arrowSignTexture(ex.label, ex.side);
-            // Visible board 6 art px in from the world edge.
             const visL = (() => {
               const src = this.textures.get(a.key).getSourceImage() as HTMLCanvasElement;
               const ctx = src.getContext("2d", { willReadFrequently: true })!;
@@ -1268,21 +1519,28 @@ export function PlatformerGame() {
                 if (d[(y * src.width + x) * 4 + 3] > 0) { if (x < l) l = x; if (x > r) r = x; }
               return [l / TR, (r + 1) / TR];
             })();
+            // Visible board 28 art px in from the world edge, so the whole
+            // arrowhead shows on a phone (the camera stops at the world edge).
+            const INSET = 28 * S;
             const left = ex.side === "right"
-              ? width - 6 * S - visL[1] * S
-              : 6 * S - visL[0] * S;
+              ? width - INSET - visL[1] * S
+              : INSET - visL[0] * S;
             const top = groundY + (a.pad + 2) * S - a.h * S;
             this.add.image(left, top, a.key).setOrigin(0, 0).setScale(S / TR).setDepth(D_SIGN);
             this.signRects.push([left + a.label[0] * S - 3 * S, top + a.label[1] * S - 20 * S,
               left + a.label[2] * S + 3 * S, top + a.label[3] * S + 2 * S]);
-            // "!" while any sign over there is still unread.
-            const others = THEMES[ex.to].signs.map(sd => sd.modalId);
-            if (others.some(id => !READ_SIGNS.has(id))) {
-              const mx = left + ((a.label[0] + a.label[2]) / 2) * S;
-              const mark = this.add.image(Math.round(mx / S) * S, top + a.label[1] * S - 3 * S, unread)
-                .setOrigin(0.5, 1).setScale(S).setDepth(D_HINT);
-              this.tweens.add({ targets: mark, y: mark.y - 2 * S, duration: 650, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
-            }
+            const mx = Math.round((left + ((a.label[0] + a.label[2]) / 2) * S) / S) * S;
+            const my = top + a.label[1] * S - 3 * S;
+            const chev = this.add.image(mx, my, this.chevronTexture(ex.side))
+              .setOrigin(0.5, 1).setScale(S).setDepth(D_HINT);
+            const dx = (ex.side === "right" ? 1 : -1) * 2 * S;
+            this.tweens.add({ targets: chev, x: mx + dx, duration: 520, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+            const hint = this.add.image(mx, my, keycap)
+              .setOrigin(0.5, 1).setScale(S / TR).setAlpha(0).setDepth(D_HINT + 0.1);
+            this.tweens.add({ targets: hint, y: hint.y - 2, duration: 600, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+            this.exitPost = {
+              x: mx, l: left + visL[0] * S, r: left + visL[1] * S, chevron: chev, hint, shown: false,
+            };
           }
 
           const onModal = (e: Event) => {
@@ -1325,13 +1583,17 @@ export function PlatformerGame() {
             this.socialCueY = frameTop + FRAME / 2;
           }
 
-          // ── Off-screen cues for signs and social tiles (narrow views only) ────
+          // ── Off-screen cues for signs, social tiles and the other room ────────
           // Each sits on a small dark plate so the dirt/cobbles don't show
-          // through the letters.
-          if (viewW < width) {
+          // through the letters. On a wide screen everything is in view but
+          // the other room, so only its cue ("Lakeshore >") shows there.
+          {
             const CUE_PLATE: Plate = { padX: 2, padY: 0, alpha: 0.72 };
-            const cueTex = (key: string, s: string) =>
-              this.canvasTexture(key, platePixelText(rasterPixelText(PIXEL_FONT, s), CUE_PLATE).canvas);
+            const cueTex = (key: string, s: string) => {
+              if (!this.textures.exists(key))
+                this.canvasTexture(key, platePixelText(rasterPixelText(PIXEL_FONT, s), CUE_PLATE).canvas);
+            };
+            this.cueTex = cueTex;
             const mk = (s: string, key: string, ox: number) =>
               this.pixelText(0, 0, s, { origin: [ox, 0.5], key, plate: CUE_PLATE })
                 .setScrollFactor(0).setDepth(D_UI).setVisible(false);
@@ -1342,19 +1604,14 @@ export function PlatformerGame() {
               cueTex(`edge-l-${d.modalId}`, `< ${d.name}`);
               cueTex(`edge-r-${d.modalId}`, `${d.name} >`);
             }
-            // The other room's signs, past this room's exit edge.
+            // The other room, past this room's exit edge: named as on the post.
             const ex = theme.exit;
-            const there = THEMES[ex.to].signs.map(sd => SIGN_NAMES[sd.modalId]).join(" · ");
             cueTex(ex.side === "right" ? "edge-r-room" : "edge-l-room",
-              ex.side === "right" ? `${there} >` : `< ${there}`);
+              ex.side === "right" ? `${ex.label} >` : `< ${ex.label}`);
             const cues = [this.edgeCues.left, this.edgeCues.right];
             if (this.socialLinks.length) {
               this.socialCues.left  = mk("<", "soc-cue-left", 0);
               this.socialCues.right = mk(">", "soc-cue-right", 1);
-              for (const l of this.socialLinks) {
-                cueTex(`edge-l-soc-${l.label}`, `< ${l.label}`);
-                cueTex(`edge-r-soc-${l.label}`, `${l.label} >`);
-              }
               cues.push(this.socialCues.left, this.socialCues.right);
             }
             for (const cue of cues)
@@ -1450,11 +1707,15 @@ export function PlatformerGame() {
 
           // ── Player (in front of the planks, behind the ground) ─────────────────
           // First visit: the room's spawn (the grove's is in the tree). Walking
-          // in from another room: on the ground at the edge it came through.
+          // in from another room: on the ground just past the signpost at the
+          // edge it came through, so the post's label stays in view.
           const spawn = this.firstVisit ? theme.spawn : undefined;
-          const startX = spawn ? atX(spawn.x, width) : (this.entryFromLeft ? 60 : width - 60);
+          const post = this.exitPost;
+          const startX = spawn ? atX(spawn.x, width)
+            : this.entryFromLeft ? (post && theme.exit.side === "left" ? post.r + 40 : 60)
+            : (post && theme.exit.side === "right" ? post.l - 40 : width - 60);
           // Body bottom = sprite centre + 13 native rows (26px).
-          const startY = groundY - (spawn ? spawn.top + 4 : 0) - 13 * S;
+          const startY = groundY - (spawn ? spawn.top - this.treeSink * S + 4 : 0) - 13 * S;
           this.player = this.physics.add.sprite(startX, startY, "pd-Idle-0")
             .setScale(S).setDepth(D_PLAYER);
           // Body in frame px (scaled by S): ~34x42 on screen, bottom on the feet row.
@@ -1546,7 +1807,7 @@ export function PlatformerGame() {
           // Any input resets idle timer and hides active joke bubble
           if (anyInput) {
             this.lastInputTime = time;
-            this.hideJoke();
+            if (time >= this.hintUntil) this.hideJoke();
             this.nudge = "done";
             this.sitState = "none";               // stand straight back up
           }
@@ -1558,6 +1819,20 @@ export function PlatformerGame() {
             this.showBubble(this.touchLike
               ? "Psst! Walk to a sign and tap READ"
               : "Psst! Walk to a sign and press ENTER");
+          }
+
+          // One-time hint that the world goes on: once both grove signs are read
+          // (or after 20 s in the grove). It stays up a few seconds even while
+          // the panda walks.
+          if (this.roomIndex === 0 && !SESSION.moreHinted && !uiOpen && onGround && !this.transitioning) {
+            const both = THEMES[0].signs.every(sd => READ_SIGNS.has(sd.modalId));
+            if (both || time - this.roomStart >= 20000) {
+              SESSION.moreHinted = true;
+              if (this.nudge === "showing") this.nudge = "done";
+              this.showBubble("There's more past the bamboo >");
+              this.jokeShown = true;
+              this.hintUntil = time + 4500;
+            }
           }
 
           // ── Normal movement ────────────────────────────────────────────────────
@@ -1584,7 +1859,16 @@ export function PlatformerGame() {
             // keep playing Land
           } else if (idleMs >= this.IDLE_DELAY) {
             // 3s+ idle — turn to the camera and sit down, then stay sitting.
-            if (this.sitState === "none") {
+            // On the shrine's top roof, first shuffle off the finial, so it
+            // doesn't poke up between the ears.
+            const f = this.finial;
+            const offBy = f ? this.player.x - f.x : 0;
+            if (this.sitState === "none" && f && Math.abs(body.bottom - f.y) < 6 && Math.abs(offBy) < 30) {
+              const dir = offBy !== 0 ? Math.sign(offBy) : (this.player.flipX ? -1 : 1);
+              body.setVelocityX(dir * this.SPEED * 0.5);
+              this.player.setFlipX(dir < 0);
+              this.player.play("Walk", true);
+            } else if (this.sitState === "none") {
               this.sitState = "down";
               this.player.play("SitDown");
               this.player.once(Phaser.Animations.Events.ANIMATION_COMPLETE_KEY + "SitDown", () => {
@@ -1599,6 +1883,12 @@ export function PlatformerGame() {
           } else {
             this.sitState = "none";
             this.player.play("Idle", true);
+          }
+
+          // Sitting: breathe, one row up and down every 1.3 s.
+          if (this.sitState === "sit" && this.player.anims.currentAnim?.key === "Sit" && this.player.anims.currentFrame) {
+            const want = `pd-Sit-${this.player.anims.currentFrame.index - 1}${Math.floor(time / 1300) % 2 ? "-b" : ""}`;
+            if (this.player.texture.key !== want && this.textures.exists(want)) this.player.setTexture(want);
           }
 
           // Keep joke bubble's tail on the panda's head
@@ -1661,11 +1951,27 @@ export function PlatformerGame() {
             }));
           }
 
+          // ── Exit signpost: keycap when standing at it; the key walks on ────────
+          const ep = this.exitPost;
+          if (ep) {
+            const at = nearSignIdx < 0 && nearGround && !uiOpen && this.player.x > ep.l - 24 && this.player.x < ep.r + 24;
+            if (at !== ep.shown) {
+              ep.shown = at;
+              ep.chevron.setVisible(!at);
+              this.tweens.add({ targets: ep.hint, alpha: at ? 1 : 0, duration: 80 });
+            }
+            if (at && actionPressed) {
+              const ex = THEMES[this.roomIndex].exit;
+              this.startTransition(ex.to, ex.side === "right");
+              return;
+            }
+          }
+
           // ── Off-screen sign / social cues ──────────────────────────────────────
           const view = this.cameras.main.worldView;
           const updateCues = (
             cues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null },
-            xs: number[], keyOf: (i: number) => string, worldY: number, itemHalf = 0,
+            xs: number[], keyOf: (i: number) => string, worldY: number,
           ) => {
             if (!cues.left || !cues.right) return;
             let li = -1, ri = -1;
@@ -1680,13 +1986,6 @@ export function PlatformerGame() {
               if (!on) return;
               const key = `edge-${side}-${keyOf(idx)}`;
               if (img.texture.key !== key) img.setTexture(key);
-              // Hidden while an item on screen would sit under the cue (a tile
-              // half scrolled in at that edge already shows the way).
-              if (itemHalf) {
-                const w = img.displayWidth + 8;                   // world px (zoom cancels out)
-                const [a, b] = side === "l" ? [view.x, view.x + w] : [view.right - w, view.right];
-                if (xs.some(x => x + itemHalf > a && x - itemHalf < b)) { img.setVisible(false); return; }
-              }
               const [hx, hy] = this.hudPos(side === "l" ? 4 : this.scale.width - 4, y);
               img.setPosition(Math.round(hx), Math.round(hy));
             };
@@ -1702,9 +2001,53 @@ export function PlatformerGame() {
             if (exitRight) items.push(past); else items.unshift(past);
             updateCues(this.edgeCues, items.map(d => d.x), i => items[i].key, this.groundY + 16 * S);
           }
-          // Social tiles: level with the frames on the stone row.
-          updateCues(this.socialCues, this.socialLinks.map(l => l.x), i => `soc-${this.socialLinks[i].label}`,
-            this.socialCueY, 19 * S);                          // frame half-width, less a sliver
+          // Social tiles, level with the frames on the stone row: every tile
+          // whose centre is out of view is named, in world order
+          // ("< LinkedIn · GitHub"). A tile partly in view at that edge pushes
+          // the cue inward past it instead of hiding it.
+          {
+            const sc = this.socialCues, mkTex = this.cueTex;
+            if (sc.left && sc.right && mkTex) {
+              const HALF = 50;                                  // frame's visible half-width
+              const links = this.socialLinks;
+              const y = this.socialCueY * this.zoom;
+              const place = (img: Phaser.GameObjects.Image, side: "l" | "r") => {
+                const list = links.filter(l => (side === "l" ? l.x < view.x : l.x > view.right));
+                const on = list.length > 0 && !uiOpen;
+                img.setVisible(on);
+                if (!on) return;
+                const names = list.map(l => l.label).join(" · ");
+                const key = `edge-${side}-soc-${names}`;
+                mkTex(key, side === "l" ? `< ${names}` : `${names} >`);
+                if (img.texture.key !== key) img.setTexture(key);
+                const w = img.displayWidth;                     // world px (zoom cancels out)
+                let edge = side === "l" ? view.x + 4 / this.zoom : view.right - 4 / this.zoom;
+                for (let pass = 0; pass < links.length; pass++) {
+                  let moved = false;
+                  for (const l of links) {
+                    const [a, b] = side === "l" ? [edge, edge + w] : [edge - w, edge];
+                    if (l.x + HALF > a && l.x - HALF < b) {
+                      edge = side === "l" ? l.x + HALF + 4 : l.x - HALF - 4;
+                      moved = true;
+                    }
+                  }
+                  if (!moved) break;
+                }
+                // No room beside the tiles on this half of the screen: lift it
+                // to the strip of stone just above the frames, at the edge.
+                let cy = y;
+                const mid = (view.x + view.right) / 2;
+                if (side === "l" ? edge + w > mid : edge - w < mid) {
+                  edge = side === "l" ? view.x + 4 / this.zoom : view.right - 4 / this.zoom;
+                  cy = (this.socialCueY - 50 - img.displayHeight / 2 - 3) * this.zoom;
+                }
+                const [hx, hy] = this.hudPos((edge - view.x) * this.zoom, cy);
+                img.setPosition(Math.round(hx), Math.round(hy));
+              };
+              place(sc.left, "l");
+              place(sc.right, "r");
+            }
+          }
 
           // ── Social proximity (link triggers) ───────────────────────────────────
           let nearSocialIdx = -1;
@@ -1750,13 +2093,16 @@ export function PlatformerGame() {
           const speed = kind === "heron" ? 58 + Math.random() * 12 : 130 + Math.random() * 50;
           for (let i = 0; i < n; i++) {
             const half = kind === "heron" ? 40 : 20;
-            const x = dir > 0 ? view.x - half - i * (34 + Math.random() * 30) : view.right + half + i * (34 + Math.random() * 30);
+            // Flock members trail the leader 40-70 px apart and fly at its
+            // speed, so they never close up into one blob.
+            const gap = i * 40 + (i ? Math.random() * 30 : 0);
+            const x = dir > 0 ? view.x - half - gap : view.right + half + gap;
             const baseY = Math.max(y0, Math.min(y1, lead + (i ? (Math.random() * 36 - 18) : 0)));
             const spr = this.add.sprite(Math.round(x), Math.round(baseY), `${kind}-0`)
               .setScale(S).setDepth(this.birdDepth).setFlipX(dir < 0)
               .play({ key: kind === "heron" ? "Heron" : "Swallow", startFrame: Math.floor(Math.random() * 4) });
             this.birds.push({
-              spr, kind, x, vx: dir * speed * (1 + (i ? Math.random() * 0.06 : 0)), baseY,
+              spr, kind, x, vx: dir * speed, baseY,
               amp: kind === "heron" ? 4 : 5 + Math.random() * 4, freq: kind === "heron" ? 0.7 : 1.4 + Math.random() * 0.8,
               phase: Math.random() * 6, mode: "flap", modeLeft: 0.6 + Math.random() * 0.8, dip: 0,
             });
@@ -1780,6 +2126,19 @@ export function PlatformerGame() {
           }
           const view = this.cameras.main.worldView;
           const t = time / 1000;
+          // Swallows from different flocks that drift together ease apart
+          // vertically (at least ~28 px across, 20 px up and down).
+          for (let i = 0; i < this.birds.length; i++) for (let j = i + 1; j < this.birds.length; j++) {
+            const a = this.birds[i], b = this.birds[j];
+            if (a.kind !== "swallow" || b.kind !== "swallow") continue;
+            const dy = b.spr.y - a.spr.y;
+            if (Math.abs(b.x - a.x) < 28 && Math.abs(dy) < 20) {
+              const push = (dy >= 0 ? 1 : -1) * 45 * dt;
+              const [y0, y1] = this.skyBand;
+              b.baseY = Math.max(y0 - 10, Math.min(y1 + 10, b.baseY + push));
+              a.baseY = Math.max(y0 - 10, Math.min(y1 + 10, a.baseY - push));
+            }
+          }
           for (let i = this.birds.length - 1; i >= 0; i--) {
             const b = this.birds[i];
             b.x += b.vx * dt;
