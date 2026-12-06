@@ -1,41 +1,133 @@
 "use client";
 
 // React overlays drawn on top of the Phaser game: sign modals, ESC menu, touch controls.
+// Visual styling lives in globals.css under "GAME OVERLAYS" (pixel wood frame,
+// keycap buttons, stone touch buttons) so it matches the pixel art in the scene.
+import { useEffect, useEffectEvent, useRef } from "react";
 import { GITHUB_URL, LINKEDIN_URL, githubRepo } from "@/app/lib/socialLinks";
+
+// ─── Keyboard handling shared by Modal and EscMenu ─────────────────────────────
+// While an overlay is open it owns the keyboard:
+//  - Escape closes it (reliably, wherever focus is).
+//  - Every keydown is stopped in the window *capture* phase, so it never reaches
+//    Phaser's window keydown listener (bubble phase). The scene's own ESC check
+//    therefore can't fire a second "game-esc" (which would open the menu right
+//    after the modal closed, or keep the menu open), and Enter/arrows don't move
+//    the panda or reopen a sign behind the overlay. Default actions (Enter/Space
+//    on a focused button or link, Tab, scrolling) are unaffected.
+//  - Focus moves into the dialog on open (off the canvas), Tab is trapped inside
+//    it, and focus goes back to whatever had it before on close.
+function useOverlayKeys(ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
+  const close = useEffectEvent(onClose);
+  useEffect(() => {
+    const el = ref.current;
+    const prev = document.activeElement as HTMLElement | null;
+    el?.focus({ preventScroll: true });
+
+    const onKey = (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        return;
+      }
+      if (e.key === "Tab" && el) {
+        const items = Array.from(
+          el.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+        );
+        if (items.length === 0) { e.preventDefault(); return; }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || active === el)) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && (active === last || !el.contains(active))) { e.preventDefault(); first.focus(); }
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      if (prev && prev !== document.body && document.contains(prev)) prev.focus({ preventScroll: true });
+    };
+  }, [ref]);
+}
+
+// Small pixel "X" for close buttons (7x7 grid, crisp at integer scale).
+function PixelX() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 7 7" aria-hidden="true" shapeRendering="crispEdges">
+      <path d="M0 0h2v1h1v1h1V1h1V0h2v2H6v1H5v1h1v1h1v2H5V6H4V5H3v1H2v1H0V5h1V4h1V3H1V2H0z" fill="currentColor" />
+    </svg>
+  );
+}
+
+// Small pixel page icon for the résumé link (6x8 grid).
+function PixelDoc() {
+  return (
+    <svg width="12" height="16" viewBox="0 0 6 8" aria-hidden="true" shapeRendering="crispEdges">
+      <path d="M0 0h4v1h1v1h1v6H0zM1 1v6h4V2H4V1zM2 3h2v1H2zM2 5h2v1H2z" fill="currentColor" fillRule="evenodd" />
+    </svg>
+  );
+}
+
+// Pixel down triangle for the "scroll" hint (5x3 grid at 2x).
+function PixelDown() {
+  return (
+    <svg width="10" height="6" viewBox="0 0 5 3" aria-hidden="true" shapeRendering="crispEdges">
+      <path d="M0 0h5v1H4v1H3v1H2V2H1V1H0z" fill="currentColor" />
+    </svg>
+  );
+}
+
+// Marks the scroll wrapper with data-more="true" while content is cut off below,
+// which shows a bottom fade and a "scroll" hint, and data-scrolled="true" once
+// scrolled, which softens the top edge under the title plank (CSS: .gm-body-wrap).
+// Writes the attribute directly so scrolling never re-renders the modal.
+function useMoreBelow(bodyRef: React.RefObject<HTMLElement | null>, key: string) {
+  useEffect(() => {
+    const el = bodyRef.current;
+    const wrap = el?.parentElement;
+    if (!el || !wrap) return;
+    const update = () => {
+      wrap.setAttribute("data-more", String(el.scrollHeight - el.scrollTop - el.clientHeight > 4));
+      wrap.setAttribute("data-scrolled", String(el.scrollTop > 4));
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    // Size changes (viewport resize, the photo loading in) can change overflow.
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    Array.from(el.children).forEach(c => ro.observe(c));
+    return () => {
+      el.removeEventListener("scroll", update);
+      ro.disconnect();
+    };
+  }, [bodyRef, key]);
+}
 
 // ─── Modal content ─────────────────────────────────────────────────────────────
 // Real HTML rendered in a React overlay — links, formatting all work fine.
+// Styling: .gm-* classes in globals.css. Words and links are unchanged.
 export function ModalContent({ id }: { id: string }) {
-  const s = { p: { marginBottom: 12, fontSize: "clamp(14px, 1.3vw, 17px)", lineHeight: 1.75 } as React.CSSProperties };
-
   if (id === "landing") return (
     <>
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src="/full_profile.jpg"
-        alt="Roger Flores"
-        style={{
-          display: "block", width: "100%", maxWidth: 240, margin: "0 auto 18px",
-          aspectRatio: "4 / 5", objectFit: "cover", objectPosition: "center top",
-          borderRadius: 12, border: "2px solid #2d4a1e",
-        }}
-      />
-      <p style={s.p}>
+      <img src="/full_profile.jpg" alt="Roger Flores" className="gm-photo" />
+      <p className="gm-p">
         AI engineer in the SF Bay Area. Northeastern CS, then production
         work for Fortune 500s and county governments. These days I&apos;m
         working as a software engineer — AI agents @ LiveFlow, and building
         projects that solve problems for friends and family.
       </p>
-      <p style={s.p}>
-        <a href="mailto:rflores3113@gmail.com" style={{ color: "#5dcaa5" }}>
+      <p className="gm-p">
+        <a href="mailto:rflores3113@gmail.com">
           rflores3113@gmail.com
         </a>
         {" · "}
-        <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5" }}>
+        <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer">
           GitHub
         </a>
         {" · "}
-        <a href={LINKEDIN_URL} target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5" }}>
+        <a href={LINKEDIN_URL} target="_blank" rel="noopener noreferrer">
           LinkedIn
         </a>
       </p>
@@ -44,87 +136,87 @@ export function ModalContent({ id }: { id: string }) {
 
   if (id === "projects") return (
     <>
-      <p style={{ ...s.p, color: "#9fe1cb", fontSize: 11, textTransform: "uppercase", letterSpacing: 1 }}>Now</p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Podium</strong>{" "}
-        <a href="https://podium.rogerflores.dev/" target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5", fontSize: 12 }}>↗ live</a>
+      <p className="gm-p gm-eyebrow">Now</p>
+      <p className="gm-p">
+        <strong className="gm-strong">Podium</strong>{" "}
+        <a href="https://podium.rogerflores.dev/" target="_blank" rel="noopener noreferrer" className="gm-link-sm">↗ live</a>
         <br />
         Personal LLM assistant. Agentic tools, RAG database, AWS backend
         via Terraform, Next.js frontend on Vercel. Guests get limited free usage.
         <br />
-        <span style={{ color: "#5dcaa5", fontSize: 11 }}>Next.js · TypeScript · AWS · Terraform · RAG</span>
+        <span className="gm-tags">Next.js · TypeScript · AWS · Terraform · RAG</span>
       </p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Search</strong>{" "}
-        <a href={githubRepo("search")} target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5", fontSize: 12 }}>↗ GitHub</a>
+      <p className="gm-p">
+        <strong className="gm-strong">Search</strong>{" "}
+        <a href={githubRepo("search")} target="_blank" rel="noopener noreferrer" className="gm-link-sm">↗ GitHub</a>
         {" "}
-        <span style={{ color: "#73716b", fontSize: 11 }}>WIP</span>
+        <span className="gm-badge">WIP</span>
         <br />
         A generalized agentic web search app. Drives your local browser instance,
         clicks for you, collects data, and reports back. Highly customizable. Not
         deployed, but{" "}
-        <a href="mailto:rflores3113@gmail.com" style={{ color: "#5dcaa5" }}>contact me</a>{" "}
+        <a href="mailto:rflores3113@gmail.com">contact me</a>{" "}
         if you&apos;d like to try.
         <br />
-        <span style={{ color: "#5dcaa5", fontSize: 11 }}>Agents · Local LLMs · Modular</span>
+        <span className="gm-tags">Agents · Local LLMs · Modular</span>
       </p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Experiments</strong>{" "}
-        <a href="https://experiments.rogerflores.dev/" target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5", fontSize: 12 }}>↗ live</a>
+      <p className="gm-p">
+        <strong className="gm-strong">Experiments</strong>{" "}
+        <a href="https://experiments.rogerflores.dev/" target="_blank" rel="noopener noreferrer" className="gm-link-sm">↗ live</a>
         <br />
         Writeups on my own experiments tuning and running local LLMs.
         LoRA, weight probes, math.
         <br />
-        <span style={{ color: "#5dcaa5", fontSize: 11 }}>Local LLMs · LoRA · Writeups</span>
+        <span className="gm-tags">Local LLMs · LoRA · Writeups</span>
       </p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Longdle</strong>{" "}
-        <a href="https://longdle.rogerflores.dev/" target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5", fontSize: 12 }}>↗ live</a>
+      <p className="gm-p">
+        <strong className="gm-strong">Longdle</strong>{" "}
+        <a href="https://longdle.rogerflores.dev/" target="_blank" rel="noopener noreferrer" className="gm-link-sm">↗ live</a>
         {" · "}
-        <a href={githubRepo("longdle")} target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5", fontSize: 12 }}>↗ GitHub</a>
+        <a href={githubRepo("longdle")} target="_blank" rel="noopener noreferrer" className="gm-link-sm">↗ GitHub</a>
         <br />
         Daily wordle, but with 6 letters instead of 5. Infinite replayability
         via a randomizer mode. Try if you dare!
         <br />
-        <span style={{ color: "#5dcaa5", fontSize: 11 }}>Next.js · Edge · Daily</span>
+        <span className="gm-tags">Next.js · Edge · Daily</span>
       </p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Short</strong>{" "}
-        <a href={githubRepo("short")} target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5", fontSize: 12 }}>↗ GitHub</a>
+      <p className="gm-p">
+        <strong className="gm-strong">Short</strong>{" "}
+        <a href={githubRepo("short")} target="_blank" rel="noopener noreferrer" className="gm-link-sm">↗ GitHub</a>
         <br />
         A URL shortener. Simple, minimal, functional. A test of my own system
         design and fundamentals.
         <br />
-        <span style={{ color: "#5dcaa5", fontSize: 11 }}>Next.js · System design</span>
+        <span className="gm-tags">Next.js · System design</span>
       </p>
     </>
   );
 
   if (id === "about") return (
     <>
-      <p style={s.p}>
+      <p className="gm-p">
         AI engineer in the SF Bay Area. Northeastern CS, then production work
         for Fortune 500s and county governments. These days I&apos;m working as
         a software engineer — AI agents @ LiveFlow, and building projects that
         solve problems for friends and family.
       </p>
-      <p style={s.p}>
+      <p className="gm-p">
         I do the whole stack. I love helping other people and I&apos;m proud
         of what I do, but I try not to take myself too seriously while doing so.
         I enjoy rock climbing, learning to fly, and slightly-too-long board
         games. And puns, of course.
       </p>
-      <p style={{ ...s.p, color: "#9fe1cb", fontSize: 11, textTransform: "uppercase", letterSpacing: 1 }}>Now</p>
-      <p style={s.p}>
-        <a href="https://podium.rogerflores.dev/" target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5" }}>Podium</a>
+      <p className="gm-p gm-eyebrow">Now</p>
+      <p className="gm-p">
+        <a href="https://podium.rogerflores.dev/" target="_blank" rel="noopener noreferrer">Podium</a>
         {", "}
-        <a href="https://experiments.rogerflores.dev/" target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5" }}>Experiments</a>
+        <a href="https://experiments.rogerflores.dev/" target="_blank" rel="noopener noreferrer">Experiments</a>
         {", and "}
-        <a href={githubRepo("search")} target="_blank" rel="noopener noreferrer" style={{ color: "#5dcaa5" }}>Search</a>
+        <a href={githubRepo("search")} target="_blank" rel="noopener noreferrer">Search</a>
         {"."}
       </p>
-      <p style={{ ...s.p, color: "#9fe1cb", fontSize: 11, textTransform: "uppercase", letterSpacing: 1 }}>Off the clock</p>
-      <p style={s.p}>
+      <p className="gm-p gm-eyebrow">Off the clock</p>
+      <p className="gm-p">
         Learning to fly small planes (training toward my PPL, private pilot
         license), climbing rocks indoors, walking Bay Area trails, crushing
         people at board games (Terraforming Mars, Blood on the Clocktower), and
@@ -135,29 +227,29 @@ export function ModalContent({ id }: { id: string }) {
 
   if (id === "reading") return (
     <>
-      <p style={{ ...s.p, color: "#9fe1cb" }}>2026 reads</p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Atomic Habits</strong> | Clear
+      <p className="gm-p gm-eyebrow">2026 reads</p>
+      <p className="gm-p">
+        <strong className="gm-strong">Atomic Habits</strong> | Clear
         <br />
         Very good, easy read. Highly recommend. 1% better, every day. Isn&apos;t
         that just a wonderful idea?
       </p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Foundation</strong> | Asimov
+      <p className="gm-p">
+        <strong className="gm-strong">Foundation</strong> | Asimov
         <br />
         1950s vibes but fascinating to see where sci-fi started. I still smile
         every time I read an old sci-fi novel and every character smokes a cigar.
       </p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>A Random Walk Down Wall Street</strong> | Malkiel
+      <p className="gm-p">
+        <strong className="gm-strong">A Random Walk Down Wall Street</strong> | Malkiel
         <br />
         Advises holding broad-based index funds, for some involved reasons. But
         the history lessons on bubbles and the frameworks for calculating a
         theoretical stock price are all fascinating. A must-read for anyone
         interested in trading.
       </p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Runnin&apos; Down a Dream</strong> | Gurley
+      <p className="gm-p">
+        <strong className="gm-strong">Runnin&apos; Down a Dream</strong> | Gurley
         <br />
         The reading list at the end is worth the price alone. I&apos;ve heard
         success doesn&apos;t come unless you&apos;re at least a little bit crazy.
@@ -165,15 +257,15 @@ export function ModalContent({ id }: { id: string }) {
         some point. If you want to chase your dream, think about when the right
         time to go all-in would be...
       </p>
-      <p style={s.p}>
-        <strong style={{ color: "#e8e6e1" }}>Notes on Being a Man</strong> | Galloway
+      <p className="gm-p">
+        <strong className="gm-strong">Notes on Being a Man</strong> | Galloway
         <br />
         Fairly decent life advice, though it&apos;s the kind people rarely take
         unless they already agree with it.
       </p>
-      <p style={{ ...s.p, color: "#73716b" }}>
+      <p className="gm-p gm-muted">
         Recommendations welcome:{" "}
-        <a href="mailto:rflores3113@gmail.com" style={{ color: "#5dcaa5" }}>send me one</a>
+        <a href="mailto:rflores3113@gmail.com">send me one</a>
       </p>
     </>
   );
@@ -183,71 +275,43 @@ export function ModalContent({ id }: { id: string }) {
 
 // ─── ESC menu overlay ──────────────────────────────────────────────────────────
 export function EscMenu({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useOverlayKeys(dialogRef, onClose);
   return (
-    <div
-      style={{
-        position: "fixed", inset: 0, zIndex: 200,
-        display: "flex", alignItems: "center", justifyContent: "center",
-        background: "rgba(0,0,0,0.75)",
-      }}
-    >
+    <div className="gm-backdrop gm-backdrop--menu">
       <div
-        style={{
-          background: "#1a2e1a",
-          border: "2px solid #4a7c3f",
-          borderRadius: 10,
-          padding: "28px 36px",
-          fontFamily: "Nunito, Arial Rounded MT Bold, Trebuchet MS, sans-serif",
-          color: "#a8a69e",
-          minWidth: 260,
-          textAlign: "center",
-          position: "relative",
-        }}
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="gm-menu-title"
+        tabIndex={-1}
+        className="px-panel gm-menu"
       >
-        <button
-          onClick={onClose}
-          aria-label="Close menu"
-          style={{
-            position: "absolute", top: 10, right: 14,
-            background: "none", border: "none", color: "#4a7c3f",
-            fontSize: 18, cursor: "pointer", lineHeight: 1,
-          }}
-        >
-          ✕
+        <button onClick={onClose} aria-label="Close menu" className="px-key px-key--icon gm-close">
+          <PixelX />
         </button>
-        <p style={{ color: "#9fe1cb", fontWeight: 600, marginBottom: 20, fontSize: 16 }}>Paused</p>
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <button
-            onClick={onClose}
-            style={{
-              background: "#2d4a1e", border: "2px solid #4a7c3f", borderRadius: 6,
-              color: "#9fe1cb", fontFamily: "inherit", fontSize: 15, padding: "10px 20px",
-              cursor: "pointer",
-            }}
-          >
-            Resume
+        <p id="gm-menu-title" className="gm-menu-title">Paused</p>
+        <div className="gm-menu-items">
+          {/* "Continue" closes the menu; the CV link is labelled "Résumé (PDF)" so
+              the two never read as the same word. */}
+          <button onClick={onClose} className="px-key px-key--wide">
+            Continue
           </button>
           <a
             href="/rflores_resume.pdf"
             target="_blank" rel="noopener noreferrer"
-            style={{
-              background: "none", border: "1px solid #4a7c3f", borderRadius: 6,
-              color: "#9fe1cb", fontFamily: "inherit", fontSize: 15, padding: "10px 20px",
-              cursor: "pointer", textDecoration: "none", textAlign: "center",
-            }}
+            className="px-key px-key--wide"
           >
-            Resume ↗
+            <PixelDoc />
+            Résumé (PDF) <span aria-hidden="true">↗</span>
+            <span className="sr-only">(opens in a new tab)</span>
           </a>
           <button
             onClick={() => {
               try { localStorage.setItem("rflor-site-mode", "boring"); } catch {}
               window.location.href = "/boring";
             }}
-            style={{
-              background: "none", border: "1px solid #4a7c3f", borderRadius: 6,
-              color: "#4a7c3f", fontFamily: "inherit", fontSize: 15, padding: "10px 20px",
-              cursor: "pointer",
-            }}
+            className="px-key px-key--wide"
           >
             Traditional website →
           </button>
@@ -265,6 +329,10 @@ export function Modal({ modalId, onClose, isTouch }: { modalId: string; onClose:
     about:    "About",
     reading:  "Reading",
   };
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useOverlayKeys(dialogRef, onClose);
+  useMoreBelow(bodyRef, modalId);
   return (
     <div
       // Desktop: click the backdrop to close. Touch: close only on a fresh press
@@ -272,49 +340,41 @@ export function Modal({ modalId, onClose, isTouch }: { modalId: string; onClose:
       // from the READ tap that opened this modal can't immediately close it.
       onClick={isTouch ? undefined : onClose}
       onPointerDown={isTouch ? (e) => { if (e.target === e.currentTarget) onClose(); } : undefined}
-      style={{
-        position: "fixed", inset: 0, zIndex: 100,
-        display: "flex", alignItems: "center", justifyContent: "center",
-        background: "rgba(0,0,0,0.75)",
-      }}
+      className="gm-backdrop"
     >
-      <div style={{ position: "relative" }}>
-        {isTouch && (
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            style={{
-              position: "absolute", top: 8, right: 10, zIndex: 1,
-              background: "none", border: "none", color: "#4a7c3f",
-              fontFamily: "inherit", fontSize: 26, lineHeight: 1,
-              cursor: "pointer", padding: 6,
-            }}
-          >
-            ✕
-          </button>
-        )}
-        <div
-          onClick={e => e.stopPropagation()}
-          style={{
-            background: "#1a2e1a",
-            border: "2px solid #4a7c3f",
-            borderRadius: 10,
-            padding: "clamp(22px, 3vw, 40px) clamp(24px, 3.5vw, 44px)",
-            width: "clamp(320px, 55vw, 680px)",
-            maxHeight: "85vh",
-            overflowY: "auto",
-            fontFamily: "Nunito, Arial Rounded MT Bold, Trebuchet MS, sans-serif",
-            color: "#a8a69e",
-          }}
-        >
-          <h2 style={{ color: "#9fe1cb", marginBottom: 18, fontSize: "clamp(18px, 1.8vw, 24px)", fontWeight: 600 }}>
-            {titles[modalId]}
-          </h2>
-          <ModalContent id={modalId} />
-          <div style={{ marginTop: 22, borderTop: "1px solid #2d4a1e", paddingTop: 14, fontSize: "clamp(12px, 1vw, 14px)", color: "#4a7c3f", display: "flex", gap: 16 }}>
-            <span>{isTouch ? "tap outside or ✕ to close" : "[ESC] close"}</span>
-            <a href="/boring" style={{ color: "#4a7c3f" }}>Traditional website →</a>
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="gm-modal-title"
+        tabIndex={-1}
+        onClick={e => e.stopPropagation()}
+        className="px-panel gm-modal"
+      >
+        <button onClick={onClose} aria-label="Close" className="px-key px-key--icon gm-close">
+          <PixelX />
+        </button>
+        <div className="gm-banner">
+          <h2 id="gm-modal-title" className="gm-title">{titles[modalId]}</h2>
+        </div>
+        <div className="gm-body-wrap" data-more="false" data-scrolled="false">
+          <div ref={bodyRef} className="gm-body">
+            <ModalContent id={modalId} />
           </div>
+          <div className="gm-more" aria-hidden="true">
+            <span className="gm-more-hint">scroll <PixelDown /></span>
+          </div>
+        </div>
+        <div className="gm-footer">
+          {isTouch
+            ? <span>tap outside or ✕ to close</span>
+            : (
+              <span className="gm-hint">
+                <span className="px-keycap" aria-hidden="true">ESC</span>
+                <span className="sr-only">[ESC]</span> close
+              </span>
+            )}
+          <a href="/boring">Traditional website →</a>
         </div>
       </div>
     </div>
@@ -323,18 +383,20 @@ export function Modal({ modalId, onClose, isTouch }: { modalId: string; onClose:
 
 // ─── On-screen touch controls (mobile) ──────────────────────────────────────────
 export type TouchState = { left: boolean; right: boolean; jumpQueued: boolean; actionQueued: boolean };
+
+// Pixel arrow on a 4x7 grid (crisp, no font-glyph dependency).
+function PixelArrow({ dir }: { dir: "left" | "right" }) {
+  return (
+    <svg width="16" height="28" viewBox="0 0 4 7" aria-hidden="true" shapeRendering="crispEdges"
+      style={dir === "left" ? { transform: "scaleX(-1)" } : undefined}>
+      <path d="M0 0h1v1h1v1h1v1h1v1h-1v1h-1v1h-1v1h-1z" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function TouchControls({
   touchRef, onPause,
 }: { touchRef: React.RefObject<TouchState>; onPause: () => void }) {
-  const btn: React.CSSProperties = {
-    width: 68, height: 68, borderRadius: 14,
-    background: "rgba(26,46,26,0.82)", border: "2px solid #4a7c3f",
-    color: "#9fe1cb", fontSize: 26, fontWeight: 700,
-    display: "flex", alignItems: "center", justifyContent: "center",
-    fontFamily: "Nunito, Arial Rounded MT Bold, sans-serif",
-    touchAction: "none", userSelect: "none", WebkitUserSelect: "none",
-    WebkitTapHighlightColor: "transparent", cursor: "pointer",
-  };
   // Held button (left/right): set on press, clear on release/cancel.
   const hold = (key: "left" | "right") => ({
     onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); touchRef.current[key] = true; },
@@ -346,37 +408,24 @@ export function TouchControls({
   const oneShot = (key: "jumpQueued" | "actionQueued") => ({
     onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); touchRef.current[key] = true; },
   });
-  const wrap: React.CSSProperties = {
-    position: "fixed", bottom: 24, zIndex: 60,
-    display: "flex", gap: 14, alignItems: "center",
-  };
   return (
     <>
-      {/* Pause — top-right, opens the menu (Resume / Resume PDF / Traditional site) */}
-      <button
-        onClick={onPause}
-        aria-label="Pause"
-        style={{
-          position: "fixed", top: 14, right: 14, zIndex: 60,
-          width: 44, height: 44, borderRadius: 10,
-          background: "rgba(26,46,26,0.82)", border: "2px solid #4a7c3f",
-          color: "#9fe1cb", fontSize: 16, cursor: "pointer",
-          touchAction: "none", WebkitTapHighlightColor: "transparent",
-        }}
-      >
-        ⏸
+      {/* Pause — top-right, opens the menu (Continue / Résumé PDF / Traditional site) */}
+      <button onClick={onPause} aria-label="Pause" className="px-key px-key--icon gm-pause">
+        <svg width="12" height="14" viewBox="0 0 6 7" aria-hidden="true" shapeRendering="crispEdges">
+          <path d="M0 0h2v7H0zM4 0h2v7H4z" fill="currentColor" />
+        </svg>
       </button>
       {/* Left cluster: move left / right */}
-      <div style={{ ...wrap, left: 20 }}>
-        <button aria-label="Move left"  style={btn} {...hold("left")}>◀</button>
-        <button aria-label="Move right" style={btn} {...hold("right")}>▶</button>
+      <div className="gm-touch gm-touch--left">
+        <button aria-label="Move left"  className="px-touch" {...hold("left")}><PixelArrow dir="left" /></button>
+        <button aria-label="Move right" className="px-touch" {...hold("right")}><PixelArrow dir="right" /></button>
       </div>
       {/* Right cluster: action (read sign / open link) + jump */}
-      <div style={{ ...wrap, right: 20 }}>
-        <button aria-label="Read sign or open link" style={{ ...btn, fontSize: 13 }} {...oneShot("actionQueued")}>READ</button>
-        <button aria-label="Jump" style={{ ...btn, width: 80, height: 80, background: "rgba(45,74,30,0.9)" }} {...oneShot("jumpQueued")}>JUMP</button>
+      <div className="gm-touch gm-touch--right">
+        <button aria-label="Read sign or open link" className="px-touch" {...oneShot("actionQueued")}>READ</button>
+        <button aria-label="Jump" className="px-touch px-touch--jump" {...oneShot("jumpQueued")}>JUMP</button>
       </div>
     </>
   );
 }
-

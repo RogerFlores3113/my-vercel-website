@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type * as PhaserNS from "phaser";
 import { GameLoader } from "./GameLoader";
 import { GITHUB_URL, LINKEDIN_URL } from "@/app/lib/socialLinks";
 import { Modal, EscMenu, TouchControls } from "./GameOverlays";
@@ -15,28 +16,263 @@ const ROOMS = [
 // and scrolls horizontally to the world edges. Wider screens use their own width.
 const MIN_WORLD_WIDTH = 1280;
 
-// Animation dirs on disk (hardcoded to avoid metadata.json key mismatch)
-const ANIM_DIRS = {
-  idle:  "Idle-8d50bd6c",
-  run:   "Slow_Run-0fccd43f",
-  jump:  "Jump-076269b5",
-  climb: "Walk-98912dec",
-} as const;
+// ONE pixel density: every sprite, tile, sign, prop and the panda is drawn at
+// this integer scale (native asset pixel = S screen pixels). Backgrounds use
+// their own integer scale so they cover the sky.
+const S = 2;
+
+// All refreshed art lives under /public/game.
+const G = "/game";
+
+// Panda animations (68x68 frames, facing east; flipX for west).
+// `dy` shifts frames vertically (native px) so the feet of every animation sit
+// on the same baseline row (46). Land sinks as the panda sits, so it is
+// corrected per frame.
+const PANDA_ANIMS: Record<string, {
+  dir: string; frames: number; frameRate: number; repeat: number;
+  repeatDelay?: number; dy: number | number[];
+}> = {
+  Idle:       { dir: "idle",        frames: 8, frameRate: 8,  repeat: -1, dy: 2 },
+  Walk:       { dir: "slow_run",    frames: 8, frameRate: 12, repeat: -1, dy: 1 },
+  Run:        { dir: "run",         frames: 8, frameRate: 15, repeat: -1, dy: 1 },
+  Jump:       { dir: "jump",        frames: 8, frameRate: 10, repeat: 0,  dy: 0 },
+  LookAround: { dir: "look_around", frames: 9, frameRate: 8,  repeat: -1, repeatDelay: 1400, dy: 0 },
+  Land:       { dir: "land",        frames: 4, frameRate: 16, repeat: 0,  dy: [0, -3, -3, -4] },
+};
+// Normalised panda frame canvas. Source columns >= 57 only ever hold tail
+// pixels that wrapped around the frame edge, so they are dropped.
+const PANDA_W = 60, PANDA_H = 68, PANDA_SRC_W = 57;
+
 function padN(n: number) { return String(n).padStart(3, "0"); }
 
+// Pixel font for in-game text. layout.tsx puts Pixelify Sans on <body> as the
+// CSS variable --font-pixel (next/font hashes the family name), so resolve it
+// at runtime and wait for it before Phaser rasterises any text.
+const PIXEL_FONT_FALLBACK = '"Pixelify Sans", monospace';
+async function loadPixelFont(): Promise<string> {
+  let family = PIXEL_FONT_FALLBACK;
+  try {
+    const v = getComputedStyle(document.body).getPropertyValue("--font-pixel").trim();
+    if (v) family = `${v}, monospace`;
+    await Promise.race([
+      Promise.all([document.fonts.load(`16px ${family}`), document.fonts.ready]),
+      new Promise(r => setTimeout(r, 2500)),
+    ]);
+  } catch { /* fall back silently */ }
+  return family;
+}
+
+// ─── Crisp pixel text ─────────────────────────────────────────────────────────
+// Canvas text is anti-aliased and Pixelify's stems land between pixels, so in-game
+// text is rasterised at Pixelify's native grid (11px ≈ one font pixel per canvas
+// pixel), thresholded to hard pixels, given a 1px outline, and then drawn at the
+// art's integer scale with nearest filtering. Text and art share one pixel size.
+const TEXT_PX   = 11;
+const TEXT_ASC  = 8;   // rows above the baseline in a line box (cap height is 7)
+const TEXT_DESC = 3;   // rows below it (descenders are 2)
+const TEXT_LINE = TEXT_ASC + TEXT_DESC;
+
+const CREAM   = "#f5eecc";
+const OUTLINE = "#22180f";
+const INK     = "#2a2118";
+
+type PixelTextOpts = {
+  fill?: string;
+  outline?: string | null;
+  maxWidth?: number;            // wrap (and balance) lines to this many font px
+  align?: "left" | "center";
+  shear?: number;               // rows per column, to sit on a tilted board
+};
+type PixelText = {
+  canvas: HTMLCanvasElement;
+  w: number; h: number;
+  capMid: number;               // row of the first line's cap-height centre
+};
+
+function hexRgb(s: string): [number, number, number] {
+  return [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
+}
+
+function rasterPixelText(font: string, text: string, o: PixelTextOpts = {}): PixelText {
+  const scratch = document.createElement("canvas");
+  const ctx = scratch.getContext("2d", { willReadFrequently: true })!;
+  const setFont = () => { ctx.font = `${TEXT_PX}px ${font}`; };
+  setFont();
+  const advCache = new Map<string, number>();
+  const adv = (ch: string) => {
+    let a = advCache.get(ch);
+    if (a === undefined) {
+      a = Math.round(ctx.measureText(ch).width) + (ch === " " ? 1 : 0);
+      advCache.set(ch, a);
+    }
+    return a;
+  };
+  const widthOf = (s: string) => [...s].reduce((a, ch) => a + adv(ch), 0);
+
+  let lines = text.split("\n");
+  if (o.maxWidth) {
+    const words = text.split(/\s+/).filter(Boolean);
+    const wrap = (max: number) => {
+      const out: string[] = [];
+      let cur = "";
+      for (const w of words) {
+        const next = cur ? `${cur} ${w}` : w;
+        if (cur && widthOf(next) > max) { out.push(cur); cur = w; } else cur = next;
+      }
+      if (cur) out.push(cur);
+      return out;
+    };
+    lines = wrap(o.maxWidth);
+    // Balance: the narrowest width that still needs the same number of lines,
+    // so the last line is never a lone word.
+    let lo = 1, hi = o.maxWidth;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (wrap(mid).length <= lines.length) hi = mid; else lo = mid + 1;
+    }
+    lines = wrap(lo);
+  }
+
+  const lw = lines.map(widthOf);
+  const maxW = Math.max(1, ...lw);
+  // Tilted boards: each glyph steps up/down as a whole (pixel-art style), so
+  // letters stay intact while the line follows the board.
+  const shear = o.shear ?? 0;
+  const dyAt = (cx: number) => Math.round(shear * (cx - maxW / 2));
+  const extra = Math.max(Math.abs(dyAt(0)), Math.abs(dyAt(maxW)));
+  const W = maxW + 4;
+  const H = lines.length * TEXT_LINE + 4 + 2 * extra;
+  scratch.width = W; scratch.height = H;
+  setFont();
+  ctx.fillStyle = "#fff";
+  ctx.textBaseline = "alphabetic";
+  lines.forEach((ln, i) => {
+    let x = (o.align === "center" ? Math.floor((maxW - lw[i]) / 2) : 0);
+    const base = 2 + extra + i * TEXT_LINE + TEXT_ASC;
+    for (const ch of ln) {
+      const a = adv(ch);
+      ctx.fillText(ch, 2 + x, base + dyAt(x + a / 2));
+      x += a;
+    }
+  });
+  const src = ctx.getImageData(0, 0, W, H).data;
+  const mask = new Uint8Array(W * H);
+  let l = W, r = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (src[(y * W + x) * 4 + 3] >= 128) {
+      mask[y * W + x] = 1;
+      if (x < l) l = x;
+      if (x > r) r = x;
+    }
+  }
+  if (r < 0) { l = 0; r = 0; }
+  const at = (x: number, y: number) => (x >= 0 && y >= 0 && x < W && y < H ? mask[y * W + x] : 0);
+
+  // Crop horizontally to the ink (+1px outline); keep whole line boxes vertically.
+  const ow = r - l + 3, oh = H - 2;
+  const out = document.createElement("canvas");
+  out.width = ow; out.height = oh;
+  const octx = out.getContext("2d")!;
+  const img = octx.createImageData(ow, oh);
+  const F = hexRgb(o.fill ?? CREAM);
+  const O = o.outline === null ? null : hexRgb(o.outline ?? OUTLINE);
+  for (let q = 0; q < ow; q++) {
+    for (let y = 0; y < oh; y++) {
+      const sx = q + l - 1, sy = y + 1;
+      let rgb: [number, number, number] | null = null;
+      if (at(sx, sy)) rgb = F;
+      else if (O) {
+        let n = 0;
+        for (let a = -1; a <= 1 && !n; a++) for (let b = -1; b <= 1 && !n; b++) n = at(sx + a, sy + b);
+        if (n) rgb = O;
+      }
+      if (!rgb) continue;
+      const k = (y * ow + q) * 4;
+      img.data[k] = rgb[0]; img.data[k + 1] = rgb[1]; img.data[k + 2] = rgb[2]; img.data[k + 3] = 255;
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  // First line's baseline is scratch row 2+ASC → out row 1+ASC; cap spans 7 rows above.
+  return { canvas: out, w: ow, h: oh, capMid: extra + 1 + TEXT_ASC - 3.5 };
+}
+
+// ─── Sign boards, widened so a legible label fits with room to spare ──────────
+// The 64x80 sign art has ~30px of clear board, too little for a 7px-cap label.
+// Each board is lengthened by tiling a clean strip of its own planks into it
+// (following the board's tilt) and sliding the far end, and anything hanging
+// from it, outward. The post stays where it was.
+type SignSpec = {
+  key: string;
+  n: number;                                  // columns added
+  insertLeft: boolean;                        // grow the left end instead of the right
+  split: number;                              // first inserted column (output px)
+  chunk: [number, number];                    // source columns tiled into the gap
+  band: [number, number];                     // source rows copied for each tiled column
+  move: [number, number, number, number];     // source rect that slides with the far end
+  slope: number;                              // board tilt, rows per column
+  post: number;                               // post centre column (output px)
+  label: [number, number];                    // label centre: column, cap-centre row (output px)
+  top: number;                                // board's top edge row above the label
+  pad: number;                                // transparent rows under the grass tuft
+};
+const SIGN_SPECS: Record<string, SignSpec> = {
+  landing:  { key: "sign-about",    n: 22, insertLeft: false, split: 46, chunk: [47, 50], band: [10, 41],
+              move: [46, 0, 64, 55], slope: 0,      post: 32, label: [49, 28], top: 15, pad: 7 },
+  projects: { key: "sign-projects", n: 22, insertLeft: false, split: 41, chunk: [41, 46], band: [10, 45],
+              move: [41, 0, 64, 50], slope: -0.145, post: 32, label: [44, 25], top: 13, pad: 7 },
+  about:    { key: "sign-now",      n: 0,  insertLeft: false, split: 0,  chunk: [0, 0],   band: [0, 0],
+              move: [0, 0, 0, 0],    slope: 0,      post: 32, label: [38, 30], top: 16, pad: 6 },
+  reading:  { key: "sign-reading",  n: 22, insertLeft: true,  split: 21, chunk: [22, 27], band: [17, 42],
+              move: [0, 0, 21, 52],  slope: -0.2,   post: 54, label: [40, 32], top: 19, pad: 6 },
+};
+
+function widenSign(src: CanvasImageSource, s: SignSpec): HTMLCanvasElement {
+  const W = 64 + s.n, H = 80;
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const ctx = c.getContext("2d")!;
+  ctx.imageSmoothingEnabled = false;
+  const A = s.insertLeft ? s.n : 0;            // where the anchored art lands
+  const [mx0, my0, mx1, my1] = s.move;
+  ctx.drawImage(src, 0, 0, 64, 80, A, 0, 64, 80);
+  if (s.n === 0) return c;
+  ctx.clearRect(A + mx0, my0, mx1 - mx0, my1 - my0);
+  const mdx = s.insertLeft ? mx0 : mx0 + s.n;
+  const mdy = my0 + Math.round(s.insertLeft ? -s.slope * s.n : s.slope * s.n);
+  ctx.drawImage(src, mx0, my0, mx1 - mx0, my1 - my0, mdx, mdy, mx1 - mx0, my1 - my0);
+  const [c0, c1] = s.chunk, [r0, r1] = s.band, k = c1 - c0, bh = r1 - r0 + 1;
+  for (let j = 0; j < s.n; j++) {
+    let d: number, col: number, home: number;
+    if (s.insertLeft) { d = s.split + s.n - 1 - j; col = c1 - 1 - (j % k); home = col + s.n; }
+    else              { d = s.split + j;           col = c0 + (j % k);     home = col; }
+    const vy = Math.round(s.slope * (d - home));
+    ctx.drawImage(src, col, r0, 1, bh, d, r0 + vy, 1, bh);
+  }
+  return c;
+}
+
+type TouchState = { left: boolean; right: boolean; jumpQueued: boolean; actionQueued: boolean };
+
+// Signs whose modal has been opened this session (drives the "unread" marker).
+const READ_SIGNS = new Set<string>();
 
 // ─── PlatformerGame ────────────────────────────────────────────────────────────
 export function PlatformerGame() {
   const containerRef = useRef<HTMLDivElement>(null);
-  const gameRef      = useRef<unknown>(null);
+  const gameRef      = useRef<PhaserNS.Game | null>(null);
   // Shared touch-input state read by the Phaser update loop. left/right are
   // held; jumpQueued/actionQueued are one-shots consumed each frame.
-  const touchRef = useRef({ left: false, right: false, jumpQueued: false, actionQueued: false });
+  const touchRef = useRef<TouchState>({ left: false, right: false, jumpQueued: false, actionQueued: false });
+  // True while a modal or the ESC menu is open: the scene freezes input and
+  // the idle dad-joke timer.
+  const uiOpenRef = useRef(false);
   const [loading,    setLoading]    = useState(true);
   const [loadError,  setLoadError]  = useState(false);
   const [modal,      setModal]      = useState<string | null>(null);
   const [showEscMenu, setShowEscMenu] = useState(false);
   const [isTouch,    setIsTouch]    = useState(false);
+  const modalRef   = useRef<string | null>(null);
+  const escMenuRef = useRef(false);
 
   // Detect touch / small-screen devices so we can show on-screen controls.
   // The Phaser game is keyboard-only otherwise — unplayable on a phone.
@@ -51,17 +287,46 @@ export function PlatformerGame() {
     return () => window.removeEventListener("resize", check);
   }, []);
 
-  // ESC: Phaser fires "game-esc"; close modal if open, else show ESC menu
+  // Keep refs in sync with overlay state, and hand the keyboard to the page
+  // while an overlay is open: Phaser captures (preventDefault) arrows, space
+  // and Enter, which would otherwise be swallowed inside the modal.
+  useEffect(() => {
+    const open = modal !== null || showEscMenu;
+    modalRef.current   = modal;
+    escMenuRef.current = showEscMenu;
+    uiOpenRef.current  = open;
+    const game = gameRef.current;
+    const kb = game?.input?.keyboard;
+    if (game && kb) {
+      kb.enabled = !open;
+      if (!open) {
+        // Keys pressed/released while disabled (e.g. the Enter that opened
+        // the modal) would otherwise stay stuck "down".
+        for (const s of game.scene.getScenes(true)) s.input.keyboard?.resetKeys();
+      }
+    }
+  }, [modal, showEscMenu]);
+
+  // ESC: "game-esc" closes the modal if open, else closes the ESC menu if open,
+  // else opens it. Escape is read here on window (not via Phaser) so it works
+  // whatever has focus and whether or not Phaser's keyboard is enabled. The
+  // touch pause button dispatches the same event. Reads refs so a second
+  // handler for the same keypress is harmless.
   useEffect(() => {
     const onEsc = () => {
-      setModal(prev => {
-        if (prev !== null) return null;
-        setShowEscMenu(true);
-        return null;
-      });
+      if (modalRef.current !== null) { setModal(null); return; }
+      if (escMenuRef.current)        { setShowEscMenu(false); return; }
+      setShowEscMenu(true);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.repeat) window.dispatchEvent(new CustomEvent("game-esc"));
     };
     window.addEventListener("game-esc", onEsc);
-    return () => window.removeEventListener("game-esc", onEsc);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("game-esc", onEsc);
+      window.removeEventListener("keydown", onKey);
+    };
   }, []);
 
   // Open modal event from Phaser
@@ -89,20 +354,15 @@ export function PlatformerGame() {
 
     let aborted = false;
 
-    import("phaser").then(async (Phaser) => {
-      if (aborted || gameRef.current) return;
+    Promise.all([import("phaser"), loadPixelFont()]).then(([Phaser, PIXEL_FONT]) => {
+      if (aborted || gameRef.current || !containerRef.current) return;
 
-      // ── Room visual themes + platform layouts ─────────────────────────────────
+      // ── Room layout ───────────────────────────────────────────────────────────
       type PlatformDef = { xFrac: number; yAbove: number; w: number };
-      type PropDef = { key: string; xFrac: number; yAbove: number; scale?: number; flipX?: boolean; layer?: "bg" | "fg" };
       type SignDef   = { xFrac: number; modalId: string };
       type SocialDef = { xFrac: number; url: string; label: string };
       type RoomTheme = {
-        bg: number; ground: number; line: number;
-        platformFill: number; platformEdge: number;
-        labelColor: string; arrowColor: string;
         platforms: PlatformDef[];
-        props: PropDef[];
         signs: SignDef[];
         socials?: SocialDef[];
         spawnXFrac?: number;
@@ -110,17 +370,15 @@ export function PlatformerGame() {
       };
 
       const THEMES: RoomTheme[] = [
-        { // 0 landing — bamboo forest / red panda habitat
-          bg: 0x0a1e10, ground: 0x12280e, line: 0x2a5418,
-          platformFill: 0x0d2010, platformEdge: 0x4a8c28,
-          labelColor: "#4a8c28", arrowColor: "#4a8c28",
+        { // 0 landing — red panda habitat at misty dawn
           spawnXFrac: 0.50, spawnYAbove: 230,
           platforms: [
-            // Lower tier — outer two flank the signs, inner two raised above signs
-            { xFrac: 0.15, yAbove: 72,  w: 130 },
-            { xFrac: 0.38, yAbove: 150, w: 110 },
-            { xFrac: 0.62, yAbove: 150, w: 110 },
-            { xFrac: 0.85, yAbove: 72,  w: 130 },
+            // Lower tier — outer two flank the signs (kept clear of the boards),
+            // inner two raised above the signs
+            { xFrac: 0.125, yAbove: 72,  w: 130 },
+            { xFrac: 0.38,  yAbove: 150, w: 110 },
+            { xFrac: 0.62,  yAbove: 150, w: 110 },
+            { xFrac: 0.87,  yAbove: 72,  w: 130 },
             // Middle tier
             { xFrac: 0.28, yAbove: 145, w: 120 },
             { xFrac: 0.72, yAbove: 145, w: 120 },
@@ -129,7 +387,6 @@ export function PlatformerGame() {
             // Top platform
             { xFrac: 0.50, yAbove: 275, w: 100 },
           ],
-          props: [], // generated dynamically in create() based on scene width
           signs: [
             { xFrac: 0.22, modalId: "landing"  },
             { xFrac: 0.41, modalId: "projects" },
@@ -144,45 +401,21 @@ export function PlatformerGame() {
         },
       ];
 
-      // ── BaseScene ─────────────────────────────────────────────────────────────
-      class BaseScene extends Phaser.Scene {
-        protected buildAnimations() {
-          if (this.anims.exists("Idle")) return; // already built by a prior scene
-          this.anims.create({
-            key: "Idle",
-            frames: Array.from({ length: 8 }, (_, i) => ({ key: `rp2-idle-east-${i}` })),
-            frameRate: 8,
-            repeat: -1,
-          });
-          this.anims.create({
-            key: "Run",
-            frames: Array.from({ length: 8 }, (_, i) => ({ key: `rp2-run-east-${i}` })),
-            frameRate: 10,
-            repeat: -1,
-          });
-          this.anims.create({
-            key: "Jump",
-            frames: Array.from({ length: 8 }, (_, i) => ({ key: `rp2-jump-east-${i}` })),
-            frameRate: 10,
-            repeat: 0,
-          });
-          this.anims.create({
-            key: "Walk",
-            frames: Array.from({ length: 4 }, (_, i) => ({ key: `rp2-walk-east-${i}` })),
-            frameRate: 8,
-            repeat: -1,
-          });
-          this.anims.create({
-            key: "IdleSouth",
-            frames: Array.from({ length: 8 }, (_, i) => ({ key: `rp2-idle-south-${i}` })),
-            frameRate: 8,
-            repeat: -1,
-          });
-        }
-      }
-
+      const SIGN_NAMES: Record<string, string> = {
+        landing: "About Me", projects: "Projects", about: "Now", reading: "Reading",
+      };
+      // Transparent rows under each prop's lowest opaque pixel (native px), so
+      // every prop sits on the grass line.
+      const BOTTOM_PAD: Record<string, number> = {
+        "stone-lantern": 6, "fern-a": 6, "fern-b": 5, "mushrooms": 2, "rocks": 4,
+        "log": 11, "flowers-a": 3, "flowers-b": 3, "tall-grass": 2, "hero-tree": 0,
+        "bamboo": 0,
+      };
+      const SOCIAL_BADGE: Record<string, string> = {
+        LinkedIn: "badge-linkedin", GitHub: "badge-github", Email: "badge-email",
+      };
       // ── RoomScene — all shared room logic ─────────────────────────────────────
-      class RoomScene extends BaseScene {
+      class RoomScene extends Phaser.Scene {
         private player!:  Phaser.Physics.Arcade.Sprite;
         private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
         private wasd!: {
@@ -194,29 +427,43 @@ export function PlatformerGame() {
         private jumpKey!:  Phaser.Input.Keyboard.Key;
         private enterKey!: Phaser.Input.Keyboard.Key;
         private shiftKey!: Phaser.Input.Keyboard.Key;
-        private escKey!:   Phaser.Input.Keyboard.Key;
 
         // Signs (modals)
-        private signDefs:  Array<{ x: number; modalId: string }> = [];
-        private signHints: Phaser.GameObjects.Text[] = [];
+        private signDefs:  Array<{ x: number; modalId: string; name: string }> = [];
+        private signHints: Phaser.GameObjects.Image[] = [];
+        private signHintShown: boolean[] = [];
+        private unreadMarks: Array<Phaser.GameObjects.Image | null> = [];
         private activeSignIdx = -1;
-        // Social statues (room 2)
+        // Off-screen sign cues (narrow screens): "< About Me" / "Reading >"
+        private edgeCues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null } =
+          { left: null, right: null };
+        // Social badges
         private socialLinks: Array<{ x: number; url: string }> = [];
-        private socialHints: Phaser.GameObjects.Text[] = [];
         private activeSocial = -1;
+        // HUD
+        private hud: Phaser.GameObjects.Image | null = null;
+        private hudFadesOnMove = false;
+        private hudFaded = false;
         // State
         private transitioning = false;
         private entryFromLeft = true;
         private platforms!: Phaser.Physics.Arcade.StaticGroup;
         private worldW = 0; // logical world width (>= viewport); camera scrolls across it
-        // Mist (chunky individual sprites)
+        private groundY = 0;
+        private zoom = 1;
+        private wasOnGround = false;
+        private landUntil = 0;
+        private textSeq = 0;
+        // Ambient
         private mistSprites: Array<{ img: Phaser.GameObjects.Image; vx: number }> = [];
+        private butterflies: Array<{ spr: Phaser.GameObjects.Sprite; vx: number; baseY: number; phase: number }> = [];
         // Dad-joke bubble
-        private jokeBubble: Phaser.GameObjects.Container | null = null;
+        private jokeBubble: Phaser.GameObjects.Image | null = null;
         private jokeShown  = false;
 
-        private lastInputTime = 0;   // ms timestamp of last key press
-        private readonly IDLE_DELAY  = 3000; // ms before idle animation kicks in
+        private lastInputTime = 0;   // ms timestamp of last input (set to scene start in create)
+        private readonly IDLE_DELAY  = 3000;  // ms before the look-around idle kicks in
+        private readonly JOKE_DELAY  = 10000; // ms idle before the dad joke
         private readonly SPEED   = 180;
         private readonly JUMP_VY = -600;
 
@@ -235,292 +482,366 @@ export function PlatformerGame() {
           this.jokeShown      = false;
           this.signDefs       = [];
           this.signHints      = [];
+          this.signHintShown  = [];
+          this.unreadMarks    = [];
           this.activeSignIdx  = -1;
+          this.edgeCues       = { left: null, right: null };
           this.socialLinks    = [];
-          this.socialHints    = [];
           this.activeSocial   = -1;
+          this.hud            = null;
+          this.hudFadesOnMove = false;
+          this.hudFaded       = false;
           this.mistSprites    = [];
+          this.butterflies    = [];
+          this.wasOnGround    = false;
+          this.landUntil      = 0;
         }
 
         preload() {
-          // ── New PixelLab sprites ─────────────────────────────────────────────
-          // east frames: idle, run, jump (8 each)
-          const RP_BASE = "/sprites/pixellab_red_panda/animations";
-          for (let i = 0; i < 8; i++) {
-            const f = padN(i);
-            if (!this.textures.exists(`rp2-idle-east-${i}`))
-              this.load.image(`rp2-idle-east-${i}`, `${RP_BASE}/${ANIM_DIRS.idle}/east/frame_${f}.png`);
-            if (!this.textures.exists(`rp2-run-east-${i}`))
-              this.load.image(`rp2-run-east-${i}`,  `${RP_BASE}/${ANIM_DIRS.run}/east/frame_${f}.png`);
-            if (!this.textures.exists(`rp2-jump-east-${i}`))
-              this.load.image(`rp2-jump-east-${i}`, `${RP_BASE}/${ANIM_DIRS.jump}/east/frame_${f}.png`);
+          const img = (key: string, path: string) => {
+            if (!this.textures.exists(key)) this.load.image(key, path);
+          };
+          // Panda frames (raw; normalised into pd-* canvases in create()).
+          for (const a of Object.values(PANDA_ANIMS)) {
+            for (let i = 0; i < a.frames; i++)
+              img(`pdraw-${a.dir}-${i}`, `${G}/panda/${a.dir}/east_${padN(i)}.png`);
           }
-          // east frames: walk (4)
-          for (let i = 0; i < 4; i++) {
-            if (!this.textures.exists(`rp2-walk-east-${i}`))
-              this.load.image(`rp2-walk-east-${i}`, `${RP_BASE}/${ANIM_DIRS.climb}/east/frame_${padN(i)}.png`);
-          }
-          // north frames: climb (4)
-          for (let i = 0; i < 4; i++) {
-            if (!this.textures.exists(`rp2-climb-north-${i}`))
-              this.load.image(`rp2-climb-north-${i}`, `${RP_BASE}/${ANIM_DIRS.climb}/north/frame_${padN(i)}.png`);
-          }
-
-          // ── Idle-south frames (8 frames) ─────────────────────────────────────
-          for (let i = 0; i < 8; i++) {
-            if (!this.textures.exists(`rp2-idle-south-${i}`))
-              this.load.image(`rp2-idle-south-${i}`,
-                `${RP_BASE}/${ANIM_DIRS.idle}/south/frame_${padN(i)}.png`);
-          }
+          // Backgrounds
+          img("bg-far",  `${G}/bg/sky-mountains.png`);
+          img("bg-mid",  `${G}/bg/mid-forest.png`);
+          img("bg-near", `${G}/bg/near-foliage.png`);
+          // Tiles
+          img("tile-grass",    `${G}/tiles/grass.png`);
+          img("tile-dirt",     `${G}/tiles/dirt-dark.png`);
+          img("tile-stone",    `${G}/tiles/stone-cobble.png`);
+          img("tile-platform", `${G}/tiles/platform.png`);
+          // Props
+          for (const k of ["hero-tree", "sign-about", "sign-projects", "sign-now", "sign-reading",
+            "bamboo", "fern-a", "fern-b", "mushrooms", "rocks", "log", "flowers-a", "flowers-b",
+            "tall-grass", "stone-lantern", "prayer-flags", "mist-a", "mist-b", "fireflies"])
+            img(k, `${G}/props/${k}.png`);
+          for (let i = 0; i < 9; i++)
+            img(`butterfly-${i}`, `${G}/props/butterfly/f_${padN(i)}.png`);
+          // UI
+          for (const k of ["badge-linkedin", "badge-github", "badge-email", "stone-frame", "keycap"])
+            img(k, `${G}/ui/${k}.png`);
 
           // ── Dad jokes ────────────────────────────────────────────────────────
           if (!this.cache.json.exists("dad-jokes"))
             this.load.json("dad-jokes", "/dad-jokes.json");
+        }
 
-          // ── Room 0 background ────────────────────────────────────────────────
-          if (!this.textures.exists("bg-forest"))
-            this.load.image("bg-forest", "/sprites/forest-background.jpg");
-
-          // ── Prop textures — load once, skip if already cached ────────────────
-          const propAssets: [string, string][] = [
-            ["fir-tree",         "/props/fir-tree.png"],
-            ["tree-himalaya",    "/props/tree-himalaya.png"],
-            ["bamboo",           "/props/bamboo.png"],
-            ["flowers-forest",   "/props/flowers-forest.png"],
-            ["sign-mossy",       "/props/sign-mossy.png"],
-            ["sign-jungle",      "/props/sign-jungle.png"],
-            ["sign-bamboo",      "/props/sign-bamboo.png"],
-            ["sign-lantern",     "/props/sign-lantern.png"],
-            ["sign-now",         "/props/sign-now.png"],
-            ["fern-cluster",     "/props/fern-cluster.png"],
-            ["mushrooms",        "/props/mushrooms.png"],
-            ["mossy-rocks",      "/props/mossy-rocks.png"],
-            ["log-hollow",       "/props/log-hollow.png"],
-            ["statue-linkedin",      "/props/statue-linkedin.png"],
-            ["statue-github",        "/props/statue-github.png"],
-            ["statue-email",         "/props/statue-email.png"],
-            ["stone-emblem-display", "/props/stone-emblem-display.png"],
-            ["github-badge",         "/props/github-badge.png"],
-            ["linkedin-badge",       "/props/linkedin-badge.png"],
-            ["gmail-badge",          "/props/gmail-badge.png"],
-            ["grass-tile",           "/props/grass-tile.png"],
-            ["platform-wood",        "/props/platform-wood.png"],
-            ["grass-dirt-fill",      "/props/grass-dirt-fill.png"],
-            ["grass-dirt-fill-r90",  "/props/grass-dirt-fill_r90.png"],
-            ["grass-dirt-fill-r180", "/props/grass-dirt-fill_r180.png"],
-            ["grass-dirt-fill-r270", "/props/grass-dirt-fill_r270.png"],
-            ["stone-dirt-fill",      "/props/stone-dirt-fill.png"],
-            ["stone-dirt-fill-r90",  "/props/stone-dirt-fill_r90.png"],
-            ["stone-dirt-fill-r180", "/props/stone-dirt-fill_r180.png"],
-            ["stone-dirt-fill-r270", "/props/stone-dirt-fill_r270.png"],
-            ["mist-tile",        "/props/mist-tile.png"],
-            ["mist-cloud-a",     "/props/mist-cloud-a.png"],
-            ["mist-cloud-b",     "/props/mist-cloud-b.png"],
-            ["terminal-tech",    "/props/terminal-tech.png"],
-            ["books-reading",    "/props/books-reading.png"],
-            ["tree-forest",      "/props/tree-forest.png"],
-            ["bookshelf",        "/props/bookshelf.png"],
-          ];
-          for (const [key, path] of propAssets) {
-            if (!this.textures.exists(key)) this.load.image(key, path);
+        // ── Texture helpers ────────────────────────────────────────────────────
+        private buildPandaTextures() {
+          for (const [name, a] of Object.entries(PANDA_ANIMS)) {
+            for (let i = 0; i < a.frames; i++) {
+              const key = `pd-${name}-${i}`;
+              if (this.textures.exists(key)) continue;
+              const src = this.textures.get(`pdraw-${a.dir}-${i}`).getSourceImage() as HTMLImageElement;
+              const dy = Array.isArray(a.dy) ? a.dy[i] ?? 0 : a.dy;
+              const ct = this.textures.createCanvas(key, PANDA_W, PANDA_H);
+              if (!ct) continue;
+              ct.context.imageSmoothingEnabled = false;
+              ct.context.drawImage(src, 0, 0, PANDA_SRC_W, PANDA_H, 0, dy, PANDA_SRC_W, PANDA_H);
+              ct.refresh();
+            }
+          }
+          if (this.anims.exists("Idle")) return; // already built by a prior scene
+          for (const [name, a] of Object.entries(PANDA_ANIMS)) {
+            this.anims.create({
+              key: name,
+              frames: Array.from({ length: a.frames }, (_, i) => ({ key: `pd-${name}-${i}` })),
+              frameRate: a.frameRate,
+              repeat: a.repeat,
+              repeatDelay: a.repeatDelay ?? 0,
+            });
           }
         }
 
+        // Plank platform of a given native width: left cap, repeated clean
+        // middle slice, right cap (platform.png is a single 37x13 plank).
+        private plankTexture(nativeW: number): string {
+          const key = `plank-${nativeW}`;
+          if (this.textures.exists(key)) return key;
+          const src = this.textures.get("tile-platform").getSourceImage() as HTMLImageElement;
+          const LEFT = 18, MID_X = 18, MID_W = 8, RIGHT_X = 26, RIGHT_W = 11, H = 13;
+          const w = Math.max(nativeW, LEFT + RIGHT_W);
+          const ct = this.textures.createCanvas(key, w, H)!;
+          const ctx = ct.context;
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(src, 0, 0, LEFT, H, 0, 0, LEFT, H);
+          for (let x = LEFT; x < w - RIGHT_W; x += MID_W) {
+            const cw = Math.min(MID_W, w - RIGHT_W - x);
+            ctx.drawImage(src, MID_X, 0, cw, H, x, 0, cw, H);
+          }
+          ctx.drawImage(src, RIGHT_X, 0, RIGHT_W, H, w - RIGHT_W, 0, RIGHT_W, H);
+          ct.refresh();
+          return key;
+        }
+
+        // Register a canvas as a texture (replacing any texture of that key).
+        private canvasTexture(key: string, canvas: HTMLCanvasElement): string {
+          if (this.textures.exists(key)) this.textures.remove(key);
+          this.textures.addCanvas(key, canvas);
+          return key;
+        }
+
+        // Keycap stretched horizontally by repeating its middle column, with a
+        // word printed on its face in crisp pixel text.
+        private keycapTexture(word: string): string {
+          const key = `keycap-${word}`;
+          if (this.textures.exists(key)) return key;
+          const src = this.textures.get("keycap").getSourceImage() as HTMLImageElement;
+          const t = rasterPixelText(PIXEL_FONT, word, { fill: "#3a2a1c", outline: null });
+          const w = Math.max(32, t.w + 22);
+          const c = document.createElement("canvas");
+          c.width = w; c.height = 32;
+          const ctx = c.getContext("2d")!;
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(src, 0, 0, 16, 32, 0, 0, 16, 32);
+          for (let x = 16; x < w - 16; x++) ctx.drawImage(src, 16, 0, 1, 32, x, 0, 1, 32);
+          ctx.drawImage(src, 16, 0, 16, 32, w - 16, 0, 16, 32);
+          // Face is rows 6–18; the face sits 1px right of the sprite centre.
+          ctx.drawImage(t.canvas, Math.round((w - t.w) / 2) + 1, Math.round(12 - t.capMid));
+          return this.canvasTexture(key, c);
+        }
+
+        // Crisp pixel text as an image at the art's scale. `origin` is where
+        // (x, y) sits on the text; y=0.5 means the first line's cap centre.
+        private pixelText(
+          x: number, y: number, s: string,
+          o: PixelTextOpts & { origin?: [number, number]; key?: string } = {},
+        ) {
+          const t = rasterPixelText(PIXEL_FONT, s, o);
+          const key = o.key ?? `ptext-${this.textSeq++}`;
+          this.canvasTexture(key, t.canvas);
+          const [ox, oy] = o.origin ?? [0, 0];
+          const originY = oy === 0.5 ? t.capMid / t.h : oy;
+          return this.add.image(x, y, key).setOrigin(ox, originY).setScale(S);
+        }
+
+        // An unread marker: a small gold "!" (drawn, not typed), 4x11 px.
+        private unreadTexture(): string {
+          const key = "unread-mark";
+          if (this.textures.exists(key)) return key;
+          const c = document.createElement("canvas");
+          c.width = 4; c.height = 11;
+          const ctx = c.getContext("2d")!;
+          ctx.fillStyle = OUTLINE; ctx.fillRect(0, 0, 4, 7); ctx.fillRect(0, 7, 4, 4);
+          ctx.fillStyle = "#ffd75e"; ctx.fillRect(1, 1, 2, 5); ctx.fillRect(1, 8, 2, 2);
+          ctx.fillStyle = "#fff6c8"; ctx.fillRect(1, 1, 1, 2);
+          return this.canvasTexture(key, c);
+        }
+
+        // Scroll-factor-0 objects are still scaled by the camera zoom about the
+        // viewport centre; convert a screen position into their coordinates.
+        private hudPos(sx: number, sy: number): [number, number] {
+          const { width: W, height: H } = this.scale;
+          const z = this.zoom;
+          return [(sx - W / 2) / z + W / 2, (sy - H / 2) / z + H / 2];
+        }
+
         create() {
-          const { width: viewW, height } = this.scale;
+          // Large screens view the room through a 1.5x camera zoom: art at S=2
+          // then lands on a 3px grid, so the scene fills the frame with the
+          // same integer pixel density. Layout below is in logical px.
+          const screenW = this.scale.width, screenH = this.scale.height;
+          this.zoom = screenW >= 1700 && screenH >= 1000 ? 1.5 : 1;
+          const viewW  = Math.round(screenW / this.zoom);
+          const height = Math.round(screenH / this.zoom);
           // World is at least MIN_WORLD_WIDTH so narrow screens scroll instead of
           // cramming the whole room into the viewport. `width` = world width below.
           const width = Math.max(viewW, MIN_WORLD_WIDTH);
           this.worldW = width;
-          const groundY = Math.round(height * 0.72);
           const theme   = THEMES[this.roomIndex];
+          const touchLike =
+            window.matchMedia?.("(pointer: coarse)").matches ||
+            "ontouchstart" in window ||
+            window.innerWidth <= 820;
 
-          // ── Depth constants ───────────────────────────────────────────────────
-          // D_SKY=0, D_BGFX=1, D_BGPROP=2, D_GROUND=3, D_PLATFORM=4,
-          // D_PLAYER=10, D_FGPROP=15, D_SIGN=16, D_UI=20, D_MIST=50
-          const D_SKY = 0, D_BGFX = 1, D_BGPROP = 2, D_GROUND = 3,
-                D_PLATFORM = 4, D_PLAYER = 10,
-                D_FGPROP = 15, D_SIGN = 16, D_UI = 20, D_MIST = 50;
+          // ── Vertical layout: grass row, optional dirt row, then a stone band
+          // tall enough for the social frames (+ "click me!") to sit fully in it,
+          // clear of the touch controls. The dirt row is dropped before the tree
+          // crown would be pushed off the top.
+          const T = 32 * S;
+          const FRAME = 112;
+          const FRAME_BLOCK = 6 + FRAME + 2 + 20 + 4;     // gap, frame, gap, label, gap
+          const reserve = touchLike ? 96 / this.zoom : 0; // fixed touch buttons
+          const want = Math.round(height * 0.72);
+          const minGround = Math.min(want, 500);          // keeps the tree crown in frame
+          const room = height - reserve - FRAME_BLOCK - T;
+          let dirtH = T;
+          let groundY = Math.min(want, room - dirtH);
+          if (groundY < minGround) { dirtH = 0; groundY = Math.min(want, room); }
+          groundY = Math.max(groundY, minGround);
+          groundY -= groundY % S;
+          this.groundY = groundY;
+          const stoneY = groundY + T + dirtH;
 
-          // ── Background ────────────────────────────────────────────────────────
-          if (this.roomIndex === 0 && this.textures.exists("bg-forest")) {
-            // Forest background image fills the full canvas
-            this.add.image(width / 2, height / 2, "bg-forest")
-              .setDisplaySize(width, height)
-              .setAlpha(0.85)
-              .setDepth(D_SKY);
-          } else {
-            this.add.rectangle(0, 0, width, height, theme.bg).setOrigin(0, 0).setDepth(D_SKY);
-          }
+          // Idle/joke timer starts now, not at 0 (time.now is already large).
+          this.lastInputTime = this.time.now;
 
-          // Ground — three cross-section layers: grass → dirt → stone
-          // Solid backing rects ensure transparent tile PNGs have a base color.
-          const totalGroundH = height - groundY;
-          const grassH = 32;
-          const dirtH  = 64;
-          const stoneH = Math.max(32, totalGroundH - grassH - dirtH);
-          // Depths for ground layers — must sit above player (D_PLAYER=10), signs (D_SIGN=16), badges (D_FGPROP=15)
-          const D_GRASS_BACK = 800;  // grass backing rect
-          const D_GRASS      = 850;  // grass tile layer
-          const D_DIRT_BACK  = 700;  // dirt backing rect
-          const D_DIRT       = 750;  // dirt tile layers
-          // Backings — skip grass backing for room 0 (forest bg shows through fine)
-          const hasBgImage = this.roomIndex === 0 && this.textures.exists("bg-forest");
-          if (!hasBgImage)
-            this.add.rectangle(0, groundY, width, grassH, 0x3a7a18).setOrigin(0, 0).setDepth(D_GRASS_BACK);
-          this.add.rectangle(0, groundY + grassH,          width, dirtH,  0x6b3a1a).setOrigin(0, 0).setDepth(D_DIRT_BACK);
-          this.add.rectangle(0, groundY + grassH + dirtH,  width, stoneH, 0x2e2e2e).setOrigin(0, 0).setDepth(D_GROUND - 0.1);
-          // Dirt tile layers — above player/signs/badges but below grass
-          const tileW = 32;
-          const addTileLayers = (
-            y: number, h: number,
-            keys: [string, string, string, string],
-            baseDepth: number
+          // ── Depth order (back → front) ─────────────────────────────────────────
+          const D_FAR = 0, D_MID = 1, D_MIST = 2, D_NEAR = 3, D_TREE = 4, D_BGPROP = 5,
+                D_COVER = 6, D_SIGN = 7, D_PLATFORM = 12, D_PLAYER = 13,
+                D_GROUND = 14, D_SOCIAL = 15, D_AMBIENT = 20, D_HINT = 25, D_UI = 30;
+
+          // ── Parallax backgrounds ──────────────────────────────────────────────
+          // Integer-scaled, tiled with alternating mirrored copies so seams match.
+          const addLayer = (
+            key: string, scale: number, sf: number, y: number, originY: number, depth: number,
+            frame?: string,
           ) => {
-            const [k0, k90, k180, k270] = keys;
-            if (!this.textures.exists(k0)) return;
-            this.add.tileSprite(0,            y, width,            h, k0  ).setOrigin(0,0).setDepth(baseDepth);
-            if (this.textures.exists(k90))
-              this.add.tileSprite(-tileW*0.25, y, width+tileW*0.25, h, k90 ).setOrigin(0,0).setDepth(baseDepth).setAlpha(0.6);
-            if (this.textures.exists(k180))
-              this.add.tileSprite(-tileW*0.5,  y, width+tileW*0.5,  h, k180).setOrigin(0,0).setDepth(baseDepth).setAlpha(0.45);
-            if (this.textures.exists(k270))
-              this.add.tileSprite(-tileW*0.75, y, width+tileW*0.75, h, k270).setOrigin(0,0).setDepth(baseDepth).setAlpha(0.3);
-          };
-          if (this.textures.exists("grass-tile"))
-            this.add.tileSprite(0, groundY, width, grassH, "grass-tile").setOrigin(0,0).setDepth(D_GRASS);
-          // Thin grass edge — absolute front of scene (above mist, player, everything)
-          if (this.textures.exists("grass-tile"))
-            this.add.tileSprite(0, groundY, width, 12, "grass-tile")
-              .setOrigin(0, 0).setDepth(1000);
-          addTileLayers(
-            groundY + grassH, dirtH,
-            ["grass-dirt-fill","grass-dirt-fill-r90","grass-dirt-fill-r180","grass-dirt-fill-r270"],
-            D_DIRT
-          );
-          addTileLayers(
-            groundY + grassH + dirtH, stoneH,
-            ["stone-dirt-fill","stone-dirt-fill-r90","stone-dirt-fill-r180","stone-dirt-fill-r270"],
-            D_GROUND
-          );
-
-          // ── Resolve props: dynamic generation for room 0, static for others ────
-          // yAbove: negative = image bottom sinks below groundY (compensates for transparent padding)
-          const PROP_YABOVE: Record<string, number> = {
-            "tree-himalaya":  -23,
-            "fir-tree":       -30,
-            "bamboo":         -27,
-            "flowers-forest": -21,
-            "fern-cluster":   -19,
-            "mushrooms":      -23,
-            "mossy-rocks":    -18,
-            "log-hollow":     -33,
-          };
-          const PROP_LAYER: Record<string, "bg" | "fg"> = {
-            "fir-tree": "bg", "tree-himalaya": "bg", "bamboo": "bg", "mossy-rocks": "bg", "log-hollow": "bg",
-            "flowers-forest": "fg", "fern-cluster": "fg", "mushrooms": "fg",
-          };
-          let resolvedProps: PropDef[];
-          if (this.roomIndex === 0) {
-            // Fixed anchor props — large statement bg features
-            const anchors: PropDef[] = [
-              // Tall fir tree centred in the scene (falls back to tree-himalaya if not loaded yet)
-              { key: "tree-himalaya", xFrac: 0.50, yAbove: -60, scale: 4.5, layer: "bg" },
-              // Bamboo groves at the far sides
-              { key: "bamboo", xFrac: 0.10, yAbove: -27, scale: 1.3, layer: "bg" },
-              { key: "bamboo", xFrac: 0.88, yAbove: -27, scale: 1.1, flipX: true, layer: "bg" },
-            ];
-            // Ground-cover pool — sparse; 1 prop per ~180px, min 2
-            const poolKeys = ["flowers-forest", "fern-cluster", "mushrooms", "mossy-rocks", "log-hollow"]
-              .filter(k => this.textures.exists(k));
-            const coverCount = Math.max(2, Math.round(width / 180));
-            const coverProps: PropDef[] = Array.from({ length: coverCount }, (_, i) => {
-              const xFrac = (i + 0.2 + Math.random() * 0.60) / coverCount;
-              const key   = poolKeys[Math.floor(Math.random() * poolKeys.length)];
-              return {
-                key,
-                xFrac,
-                yAbove: PROP_YABOVE[key] ?? -19,
-                scale:  0.85 + Math.random() * 0.45,
-                flipX:  Math.random() > 0.5,
-                layer:  PROP_LAYER[key] ?? "fg",
-              };
-            });
-            resolvedProps = [...anchors, ...coverProps];
-          } else {
-            resolvedProps = theme.props;
-          }
-
-          // ── Background props (trees, terminals, shelves — behind player) ───────
-          for (const prop of resolvedProps.filter(p => (p.layer ?? "bg") === "bg")) {
-            if (!this.textures.exists(prop.key)) continue;
-            const img = this.add.image(
-              Math.round(prop.xFrac * width),
-              groundY - (prop.yAbove ?? 0),
-              prop.key
-            ).setOrigin(0.5, 1).setScale(prop.scale ?? 1).setDepth(D_BGPROP);
-            if (prop.flipX) img.setFlipX(true);
-            // Wind sway: only bamboo and the main tree sway
-            if (this.roomIndex === 0 && (prop.key === "bamboo" || prop.key === "fir-tree")) {
-              const swing = prop.key === "bamboo" ? 2.2 : 1.0;
-              this.tweens.add({
-                targets: img,
-                angle: swing * (Math.random() > 0.5 ? 1 : -1),
-                duration: 2200 + Math.random() * 1400,
-                ease: "Sine.easeInOut",
-                yoyo: true,
-                repeat: -1,
-                delay: Math.random() * 900,
-              });
+            if (!this.textures.exists(key)) return;
+            const tex = this.textures.get(key);
+            const tw = (frame ? tex.get(frame).width : tex.getSourceImage().width) * scale;
+            const need = viewW + Math.ceil(sf * Math.max(0, width - viewW)) + 1;
+            // Under camera zoom, layers with scroll factor < 1 render shifted
+            // left; start them that much further right so they still cover.
+            const x0 = Math.round((screenW / 2) * (this.zoom - 1) * (1 - sf) / this.zoom);
+            for (let i = 0, x = x0; x < x0 + need; i++, x += tw) {
+              this.add.image(x, y, key, frame).setOrigin(0, originY).setScale(scale)
+                .setFlipX(i % 2 === 1).setScrollFactor(sf, 1).setDepth(depth);
             }
+          };
+          // The far layer's last 48 columns hold a cliff-top bonsai that pokes
+          // above the mid forest as a hard-edged patch when it lands on screen,
+          // so tile a frame without them (mirrored copies keep the seam clean).
+          const farTex = this.textures.get("bg-far");
+          if (!farTex.has("crop")) farTex.add("crop", 0, 0, 0, 336, 216);
+          const kSky = Math.max(1, Math.ceil(groundY / 216));
+          const kFar = Math.max(kSky, Math.ceil((viewW + 0.1 * Math.max(0, width - viewW)) / 384));
+          const kMid = Math.max(1, Math.floor(groundY / 300));
+          addLayer("bg-far",  kFar, 0.1, 0, 0, D_FAR, "crop");
+          addLayer("bg-mid",  kMid, 0.3, groundY + 2 * kMid, 1, D_MID);
+          addLayer("bg-near", S,    0.6, groundY + 4, 1, D_NEAR);
+
+          // ── Ground: grass row → dirt row → stone, one integer scale ───────────
+          this.add.tileSprite(0, groundY, width, T, "tile-grass")
+            .setOrigin(0, 0).setTileScale(S, S).setDepth(D_GROUND);
+          if (dirtH > 0)
+            this.add.tileSprite(0, groundY + T, width, dirtH, "tile-dirt")
+              .setOrigin(0, 0).setTileScale(S, S).setDepth(D_GROUND);
+          if (height > stoneY)
+            this.add.tileSprite(0, stoneY, width, height - stoneY, "tile-stone")
+              .setOrigin(0, 0).setTileScale(S, S).setDepth(D_GROUND);
+
+          // Place a prop with its lowest opaque row `sink` native px under the grass line.
+          const onGround = (key: string, x: number, depth: number, sink = 2, flipX = false) => {
+            const img = this.add.image(Math.round(x), groundY + ((BOTTOM_PAD[key] ?? 0) + sink) * S, key)
+              .setOrigin(0.5, 1).setScale(S).setDepth(depth).setFlipX(flipX);
+            return img;
+          };
+
+          // ── Hero tree (rhododendron) — central, platforms sit in its branches ──
+          onGround("hero-tree", width * 0.5, D_TREE, 4);
+
+          // ── Bamboo groves + prayer flags ──────────────────────────────────────
+          // bamboo.png has 2 stray light rows top and bottom; use a cropped frame.
+          const bambooTex = this.textures.get("bamboo");
+          if (!bambooTex.has("clean")) bambooTex.add("clean", 0, 0, 8, 80, 112);
+          const bamboo = (x: number, flip: boolean, depth = D_BGPROP) => {
+            const b = this.add.image(Math.round(x), groundY + 2 * S, "bamboo", "clean")
+              .setOrigin(0.5, 1).setScale(S).setDepth(depth).setFlipX(flip);
+            this.tweens.add({
+              targets: b, angle: flip ? -1.2 : 1.2,
+              duration: 2600 + Math.random() * 1200, ease: "Sine.easeInOut",
+              yoyo: true, repeat: -1, delay: Math.random() * 900,
+            });
+            return b;
+          };
+          const flagsX = Math.round(Math.max(48, width * 0.035)) + 101;
+          bamboo(flagsX - 101, false);
+          bamboo(flagsX + 105, true);
+          this.add.image(flagsX, groundY - 200, "prayer-flags")
+            .setOrigin(0.5, 0).setScale(S).setDepth(D_BGPROP + 0.1);
+          bamboo(width - 56, true);
+
+          // ── Stone lantern (one; the signs carry their own lanterns) ───────────
+          const lanterns = [onGround("stone-lantern", width * 0.315, D_BGPROP)];
+
+          // ── Ground cover (sparse, kept clear of the signs and planks) ─────────
+          const cover: Array<[string, number, boolean]> = [
+            ["fern-a",     flagsX - 150,  false],
+            ["rocks",      flagsX + 10,   false],
+            ["flowers-a",  flagsX - 62,   false],
+            ["tall-grass", width * 0.29,  false],
+            ["flowers-b",  width * 0.338, true],
+            ["tall-grass", width * 0.662, true],
+            ["log",        width * 0.895, false],
+            ["flowers-a",  width * 0.858, true],
+            ["fern-b",     width * 0.685, true],
+          ];
+          onGround("mushrooms", width - 46, D_BGPROP + 0.2, 2, true);
+          for (const [key, x, flip] of cover) onGround(key, x, D_COVER, 2, flip);
+
+          // ── Mist wisps (slow, low alpha, behind the play layer) ───────────────
+          this.mistSprites = [];
+          for (let m = 0; m < 6; m++) {
+            const key = m % 2 ? "mist-b" : "mist-a";
+            const mx  = (m + 0.3 + Math.random() * 0.4) * (width / 6);
+            const my  = groundY * (0.30 + Math.random() * 0.5);
+            const img = this.add.image(Math.round(mx), Math.round(my), key)
+              .setScale(S).setAlpha(0.16 + Math.random() * 0.14).setDepth(D_MIST)
+              .setFlipX(Math.random() > 0.5);
+            const vx = (5 + Math.random() * 8) * (Math.random() > 0.5 ? 1 : -1);
+            this.mistSprites.push({ img, vx });
           }
 
-          // Room label (top-left breadcrumb)
-          const label = this.roomIndex === 0 ? "~/" : `~/${ROOMS[this.roomIndex].key}`;
-          this.add.text(14, 10, label, {
-            fontFamily: "Nunito, Arial Rounded MT Bold, Trebuchet MS, sans-serif", fontSize: "14px", color: theme.labelColor,
-          }).setAlpha(0.7).setDepth(D_UI).setScrollFactor(0);
+          // ── Fireflies (pulsing) near the groves ────────────────────────────────
+          const ffSpots: Array<[number, number]> = [
+            [flagsX, groundY - 120], [width * 0.5 - 60, groundY - 60],
+            [width * 0.66, groundY - 170], [width - 120, groundY - 90],
+          ];
+          for (const [fx, fy] of ffSpots) {
+            const ff = this.add.image(Math.round(fx), Math.round(fy), "fireflies")
+              .setScale(S).setAlpha(0.2).setDepth(D_COVER);
+            this.tweens.add({
+              targets: ff, alpha: 0.85, duration: 1400 + Math.random() * 900,
+              ease: "Sine.easeInOut", yoyo: true, repeat: -1, delay: Math.random() * 1500,
+            });
+            this.tweens.add({
+              targets: ff, y: ff.y - 6 * S, duration: 3200 + Math.random() * 1200,
+              ease: "Sine.easeInOut", yoyo: true, repeat: -1,
+            });
+          }
+          // Lantern glow flicker (very subtle)
+          for (const l of lanterns)
+            this.tweens.add({ targets: l, alpha: 0.9, duration: 900, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
 
-          // Instructions — room 0 only, top-center. Touch devices get touch hints.
+          // ── Instructions (pinned to camera) ───────────────────────────────────
           if (this.roomIndex === 0) {
-            const touchLike =
-              window.matchMedia?.("(pointer: coarse)").matches ||
-              "ontouchstart" in window ||
-              window.innerWidth <= 820;
-            const instructions = touchLike
-              ? "◀ ▶ move  ·  JUMP  ·  READ signs  ·  ⏸ menu"
-              : "WASD / Arrow Keys  ·  SHIFT to sprint  ·  ESC to pause";
-            // Pinned to the camera (scrollFactor 0) and centered on the visible
-            // viewport, not the wider world.
-            this.add.text(viewW / 2, 18, instructions, {
-              fontFamily: "Arial, Helvetica, sans-serif",
-              fontStyle: "bold",
-              fontSize: "16px",
-              color: "#ffffff",
-              stroke: "#000000",
-              strokeThickness: 3,
-            }).setOrigin(0.5, 0).setAlpha(0.92).setDepth(D_UI).setScrollFactor(0);
+            if (touchLike) {
+              // Kept clear of the pause button (top-right, ~56px); fades after
+              // the first move.
+              const [hx, hy] = this.hudPos((screenW - 56) / 2, 14);
+              this.hud = this.pixelText(hx, hy, "< > move · JUMP · READ signs", { origin: [0.5, 0], key: "hud-touch" });
+              this.hudFadesOnMove = true;
+            } else {
+              const [hx, hy] = this.hudPos(screenW / 2, 14);
+              this.hud = this.pixelText(hx, hy,
+                "WASD / Arrows move · SHIFT sprint · ENTER read signs · ESC pause",
+                { origin: [0.5, 0], key: "hud-desktop" });
+            }
+            this.hud.setDepth(D_UI).setScrollFactor(0);
           }
-
 
           // ── Animations ────────────────────────────────────────────────────────
-          this.buildAnimations();
+          this.buildPandaTextures();
 
           // ── Ground physics ─────────────────────────────────────────────────────
           const groundRect = this.add.rectangle(0, groundY, width, height - groundY)
             .setOrigin(0, 0);
           this.physics.add.existing(groundRect, true);
 
-          // ── Floating platforms ─────────────────────────────────────────────────
+          // ── Floating platforms (mossy planks, one-way) ─────────────────────────
           this.platforms = this.physics.add.staticGroup();
-          const PLAT_H = 28; // taller = easier to see and land on
-          const useWoodTile = this.textures.exists("platform-wood");
+          const PLAT_H = 28; // physics body height (unchanged feel)
           for (const def of theme.platforms) {
             const px = Math.round(def.xFrac * width);
             const py = groundY - def.yAbove;
             // Invisible physics body
-            const body = this.add.rectangle(px, py, def.w, PLAT_H, theme.platformFill, useWoodTile ? 0 : 1)
-              .setDepth(D_PLATFORM);
+            const body = this.add.rectangle(px, py, def.w, PLAT_H, 0x000000, 0);
             this.physics.add.existing(body, true);
             this.platforms.add(body);
             // One-way: only collide from above — no sideways / bottom bumping
@@ -528,225 +849,130 @@ export function PlatformerGame() {
             platBody.checkCollision.left  = false;
             platBody.checkCollision.right = false;
             platBody.checkCollision.down  = false;
-            if (useWoodTile) {
-              // Wood tile tileSprite — setTileScale(0.5, 0.875) makes tiles denser horizontally
-              const ts = this.add.tileSprite(px, py, def.w, PLAT_H, "platform-wood")
-                .setOrigin(0.5, 0.5).setDepth(D_PLATFORM);
-              ts.setTileScale(0.5, PLAT_H / 32); // 0.5x width = denser, fit height exactly
-            } else {
-              this.add.rectangle(px, py - PLAT_H / 2 + 1, def.w, 2, theme.platformEdge).setDepth(D_PLATFORM);
-            }
-          }
-
-          // ── Rope stripe — tan horizontal bar inside each platform, behind wood ──
-          {
-            const ropeGfx = this.add.graphics().setDepth(D_PLATFORM - 0.5);
-            ropeGfx.fillStyle(0xc8a060, 0.85);
-            for (const def of theme.platforms) {
-              const px = Math.round(def.xFrac * width);
-              const py = groundY - def.yAbove;
-              ropeGfx.fillRect(px - def.w / 2, py - 2, def.w, 3);
-            }
+            // Plank: its walking surface (native row 1) sits on the body top.
+            const tex = this.plankTexture(Math.round(def.w / S));
+            this.add.image(px, py - PLAT_H / 2 - S, tex)
+              .setOrigin(0.5, 0).setScale(S).setDepth(D_PLATFORM);
           }
 
           // ── Signs (modal triggers) ────────────────────────────────────────────
-          // Rotate through available sign variants for variety
-          const SIGN_KEYS  = ["sign-jungle", "sign-bamboo", "sign-lantern", "sign-mossy"];
-          const SIGN_NAMES: Record<string, string> = {
-            landing: "About Me", projects: "Projects", about: "Now", reading: "Reading",
-          };
-          // Per-modalId override: force a specific sign sprite instead of cycling
-          const SIGN_KEY_OVERRIDE: Record<string, string> = {
-            "about": "sign-now",
-          };
-          // Only include keys that are actually loaded
-          const availableSignKeys = SIGN_KEYS.filter(k => this.textures.exists(k));
-          // Transparent bottom padding per sign (px at scale 1); used to sink image so it sits flush
-          const SIGN_SINK: Record<string, number> = {
-            "sign-jungle":  19,
-            "sign-bamboo":  29,
-            "sign-lantern": 25,
-            "sign-mossy":   21,
-            "sign-now":     32,
-          };
-          // Per-sign label Y offset relative to groundY
-          const SIGN_LABEL_Y: Record<string, number> = {
-            "landing":  groundY - 70,  // "About Me" — lower on the board
-            "projects": groundY - 70,  // "Projects" — lower on the board
-            "about":    groundY - 92,  // "Now" — raised to match sign shift
-            "reading":  groundY - 100, // "Reading" — pull upward (taller sprite)
-          };
-          // Unified color scheme: warm cream text, dark green 2px border
-          const SIGN_LABEL_COLOR  = "#f5eecc";
-          const SIGN_LABEL_STROKE = "#1a3d0f";
-          // Per-sign hover hint Y ([ ENTER ] prompt)
-          const SIGN_HINT_Y: Record<string, number> = {
-            "landing":  groundY - 52,
-            "projects": groundY - 52,
-            "about":    groundY - 72,
-            "reading":  groundY - 76,
-          };
           this.signDefs  = [];
           this.signHints = [];
-          for (let si = 0; si < theme.signs.length; si++) {
-            const sd = theme.signs[si];
-            const sx = Math.round(sd.xFrac * width);
-            this.signDefs.push({ x: sx, modalId: sd.modalId });
-            // Use per-modalId override if present, otherwise cycle through available keys
-            const overrideKey = SIGN_KEY_OVERRIDE[sd.modalId];
-            const usedKey = overrideKey && this.textures.exists(overrideKey)
-              ? overrideKey
-              : availableSignKeys.length > 0
-                ? availableSignKeys[si % availableSignKeys.length]
-                : null;
-            const sink    = usedKey ? (SIGN_SINK[usedKey] ?? 6) : 0;
-            const boardY  = groundY - 52;
-            if (usedKey) {
-              this.add.image(sx, groundY + sink, usedKey)
-                .setOrigin(0.5, 1).setScale(2).setDepth(D_SIGN);
-              // Label on board
-              const label  = SIGN_NAMES[sd.modalId] ?? "ENT";
-              const labelY = SIGN_LABEL_Y[sd.modalId] ?? groundY - 88;
-              this.add.text(sx, labelY, label, {
-                fontFamily: "Arial, Helvetica, sans-serif",
-                fontStyle: "bold",
-                fontSize: "13px",
-                color: SIGN_LABEL_COLOR,
-                stroke: SIGN_LABEL_STROKE,
-                strokeThickness: 2,
-              }).setOrigin(0.5).setDepth(D_SIGN + 0.1);
-            } else {
-              this.add.rectangle(sx, groundY - 18, 5, 34, 0x4a2a0a).setDepth(D_SIGN);
-              this.add.rectangle(sx, boardY, 90, 36, 0x7a4e22)
-                .setStrokeStyle(2, 0xb07840).setDepth(D_SIGN);
-              this.add.rectangle(sx, boardY, 82, 28, 0x8f5e2a).setDepth(D_SIGN);
-              this.add.text(sx, boardY, SIGN_NAMES[sd.modalId] ?? "ENT", {
-                fontFamily: "Arial, Helvetica, sans-serif",
-                fontStyle: "bold",
-                fontSize: "13px",
-                color: "#d4a06a",
-              }).setOrigin(0.5).setDepth(D_SIGN);
-            }
-            const hintY = SIGN_HINT_Y[sd.modalId] ?? groundY - 76;
-            const hint = this.add.text(sx, hintY, "[ ENTER ]", {
-              fontFamily: "Arial, Helvetica, sans-serif",
-              fontStyle: "bold",
-              fontSize: "11px",
-              color: "#ffffff",
-              stroke: "#1a3a10",
-              strokeThickness: 2,
-            }).setOrigin(0.5).setAlpha(0).setDepth(D_UI);
+          this.unreadMarks = [];
+          const keycap = this.keycapTexture(touchLike ? "READ" : "ENTER");
+          const unread = this.unreadTexture();
+          for (const sd of theme.signs) {
+            const sx = Math.round(sd.xFrac * width / S) * S;
+            const name = SIGN_NAMES[sd.modalId] ?? "";
+            this.signDefs.push({ x: sx, modalId: sd.modalId, name });
+            const spec = SIGN_SPECS[sd.modalId];
+            const texKey = `${spec.key}-wide`;
+            if (!this.textures.exists(texKey))
+              this.canvasTexture(texKey, widenSign(this.textures.get(spec.key).getSourceImage() as HTMLImageElement, spec));
+            const bottom = groundY + (spec.pad + 2) * S;
+            const top = bottom - 80 * S;
+            const left = sx - spec.post * S;
+            this.add.image(left, top, texKey).setOrigin(0, 0).setScale(S).setDepth(D_SIGN);
+            // Label printed on the board (sheared with tilted boards)
+            const t = rasterPixelText(PIXEL_FONT, name, { shear: spec.slope });
+            const lk = this.canvasTexture(`sign-label-${sd.modalId}`, t.canvas);
+            this.add.image(
+              left + Math.round(spec.label[0] - t.w / 2) * S,
+              top + Math.round(spec.label[1] - t.capMid) * S,
+              lk,
+            ).setOrigin(0, 0).setScale(S).setDepth(D_SIGN + 0.1);
+            // Unread marker above the board, until the modal is opened once.
+            if (!READ_SIGNS.has(sd.modalId)) {
+              const mark = this.add.image(left + spec.label[0] * S, top + (spec.top - 1) * S, unread)
+                .setOrigin(0.5, 1).setScale(S).setDepth(D_HINT);
+              this.tweens.add({ targets: mark, y: mark.y - 2 * S, duration: 650, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+              this.unreadMarks.push(mark);
+            } else this.unreadMarks.push(null);
+            // Keycap hint over the sign post, shown when the panda stands there.
+            const hint = this.add.image(sx, groundY - 18 * S, keycap)
+              .setScale(S).setAlpha(0).setDepth(D_HINT);
+            this.tweens.add({ targets: hint, y: hint.y - 2, duration: 600, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
             this.signHints.push(hint);
+            this.signHintShown.push(false);
           }
+          const onModal = (e: Event) => {
+            const id = (e as CustomEvent<{ modalId: string }>).detail?.modalId;
+            if (!id) return;
+            READ_SIGNS.add(id);
+            const i = this.signDefs.findIndex(d => d.modalId === id);
+            const m = i >= 0 ? this.unreadMarks[i] : null;
+            if (m) {
+              this.unreadMarks[i] = null;
+              this.tweens.killTweensOf(m);
+              this.tweens.add({ targets: m, alpha: 0, y: m.y - 6 * S, duration: 300, onComplete: () => m.destroy() });
+            }
+          };
+          window.addEventListener("open-modal", onModal);
+          this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => window.removeEventListener("open-modal", onModal));
+          this.events.once(Phaser.Scenes.Events.DESTROY,  () => window.removeEventListener("open-modal", onModal));
 
-          // ── Social badges — underground stone display, click to open ─────────────
+          // ── Social badges — stone frames sitting fully in the stone band ──────
+          // NOTE: frame (112px) + badges (64px) are drawn at 1x: at S=2 the frame
+          // is 224px tall and doesn't fit the ground band.
           this.socialLinks = [];
-          this.socialHints = [];
           if (theme.socials) {
-            const badgeKeyMap: Record<string, string> = {
-              "LinkedIn": "linkedin-badge",
-              "GitHub":   "github-badge",
-              "Email":    "gmail-badge",
-            };
-            // Sink badges solidly into the stone tile layer. On touch devices the
-            // fixed movement buttons sit at the bottom of the viewport, so raise
-            // the badges up into the dirt band to keep them clear of the controls.
-            const touchLike =
-              window.matchMedia?.("(pointer: coarse)").matches ||
-              "ontouchstart" in window ||
-              window.innerWidth <= 820;
-            const badgeY = touchLike
-              ? groundY + grassH + dirtH / 2
-              : groundY + grassH + dirtH + 48;
-            // In the stone layer the badges sit above the stone tiles (D_GROUND=3)
-            // at D_FGPROP. In the dirt band the dirt/grass tile layers render at very
-            // high depths (D_DIRT=750, D_GRASS=850, grass edge=1000), so mount the
-            // badges above all of them. They're spatially in the dirt band, well below
-            // the grass strip, so there's no visual conflict with the ground cap.
-            const badgeDepth = touchLike ? 1010 : D_FGPROP;
+            const frameY = stoneY + 6 + FRAME / 2;
             for (const soc of theme.socials) {
               const sx = Math.round(soc.xFrac * width);
               this.socialLinks.push({ x: sx, url: soc.url });
-              if (this.textures.exists("stone-emblem-display"))
-                this.add.image(sx, badgeY, "stone-emblem-display")
-                  .setOrigin(0.5, 0.5).setDepth(badgeDepth);
-              const badgeKey = badgeKeyMap[soc.label];
-              if (badgeKey && this.textures.exists(badgeKey)) {
-                const badgeImg = this.add.image(sx, badgeY, badgeKey)
-                  .setOrigin(0.5, 0.5).setDepth(badgeDepth + 0.1);
-                badgeImg.setInteractive({ useHandCursor: true });
-                badgeImg.on("pointerdown", () => window.open(soc.url, "_blank"));
-              }
-              // "click me!" hint below the GitHub badge
-              if (soc.label === "GitHub") {
-                this.add.text(sx, badgeY + 48, "click me!", {
-                  fontFamily: "Arial, Helvetica, sans-serif",
-                  fontStyle:  "bold",
-                  fontSize:   "14px",
-                  color:      "#f5eecc",
-                  stroke:     "#1a3d0f",
-                  strokeThickness: 2,
-                }).setOrigin(0.5, 0).setDepth(badgeDepth + 0.2);
-              }
+              this.add.image(sx, frameY, "stone-frame").setDepth(D_SOCIAL);
+              const badgeImg = this.add.image(sx, frameY, SOCIAL_BADGE[soc.label])
+                .setDepth(D_SOCIAL + 0.1);
+              badgeImg.setInteractive({ useHandCursor: true });
+              badgeImg.on("pointerdown", () => window.open(soc.url, "_blank"));
+              // "click me!" directly under the GitHub frame, on the stone
+              if (soc.label === "GitHub")
+                this.pixelText(sx, frameY + FRAME / 2 + 2, "click me!", { origin: [0.5, 0], key: "click-me" })
+                  .setDepth(D_SOCIAL + 0.2);
             }
           }
 
-          // ── Stone temple atmosphere (room 1) ──────────────────────────────────
-          if (this.roomIndex === 1) {
-            // Warm vignette bands at top
-            const tempBands: [number, number, number, number][] = [
-              [0,            height * 0.15, 0x0f0602, 0.70],
-              [height * 0.1, height * 0.35, 0x1a0d05, 0.50],
-              [height * 0.4, height * 0.30, 0x2a1a08, 0.25],
-            ];
-            for (const [y, h, col, a] of tempBands) {
-              this.add.rectangle(0, y, width, h, col).setOrigin(0, 0).setAlpha(a).setDepth(D_BGFX);
+          // ── Off-screen sign cues (only matter when the view is narrower) ──────
+          if (viewW < width) {
+            const mk = (s: string, key: string, ox: number) =>
+              this.pixelText(0, 0, s, { origin: [ox, 0.5], key }).setScrollFactor(0).setDepth(D_UI).setVisible(false);
+            // One image per side; its texture is swapped to the nearest hidden sign.
+            this.edgeCues.left  = mk("<", "edge-cue-left", 0);
+            this.edgeCues.right = mk(">", "edge-cue-right", 1);
+            for (const d of this.signDefs) {
+              this.canvasTexture(`edge-l-${d.modalId}`, rasterPixelText(PIXEL_FONT, `< ${d.name}`).canvas);
+              this.canvasTexture(`edge-r-${d.modalId}`, rasterPixelText(PIXEL_FONT, `${d.name} >`).canvas);
             }
-            // Stone column silhouettes
-            const colX = [0.05, 0.15, 0.85, 0.95];
-            for (const cx of colX) {
-              this.add.rectangle(Math.round(cx * width), groundY, 18, height * 0.6, 0x2e1e0a)
-                .setOrigin(0.5, 1).setAlpha(0.7).setDepth(D_BGFX);
-            }
+            for (const cue of [this.edgeCues.left, this.edgeCues.right])
+              this.tweens.add({ targets: cue, alpha: 0.6, duration: 800, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
           }
 
-          // ── Chunky mist sprites (room 0) ─────────────────────────────────────
-          this.mistSprites = [];
-          if (this.roomIndex === 0) {
-            // Pool of mist texture keys — use whichever are loaded
-            const mistKeys = ["mist-tile", "mist-cloud-a", "mist-cloud-b"]
-              .filter(k => this.textures.exists(k));
-            if (mistKeys.length > 0) {
-              const mistCount = 22 + Math.floor(Math.random() * 6); // 22-27
-              for (let m = 0; m < mistCount; m++) {
-                const key   = mistKeys[m % mistKeys.length];
-                const mx    = Math.random() * width;
-                // Spread across top 40% of scene as clouds
-                const my    = height * 0.04 + Math.random() * height * 0.36;
-                const scale = 1.0 + Math.random() * 2.2;
-                const alpha = 0.12 + Math.random() * 0.22;
-                const angle = Math.random() * 20 - 10; // gentle tilt
-                const img   = this.add.image(mx, my, key)
-                  .setScale(scale)
-                  .setAlpha(alpha)
-                  .setAngle(angle)
-                  .setDepth(D_MIST);
-                const vx = (22 + Math.random() * 28) * (Math.random() > 0.5 ? 1 : -1);
-                this.mistSprites.push({ img, vx });
-              }
-            }
+          // ── Butterflies ───────────────────────────────────────────────────────
+          if (!this.anims.exists("Butterfly")) {
+            this.anims.create({ key: "Butterfly", frameRate: 12, repeat: -1,
+              frames: Array.from({ length: 9 }, (_, i) => ({ key: `butterfly-${i}` })) });
+          }
+          this.butterflies = [];
+          for (let b = 0; b < 2; b++) {
+            const baseY = groundY - 110 - b * 70;
+            const spr = this.add.sprite(Math.round(width * (0.3 + b * 0.4)), baseY, "butterfly-0")
+              .setScale(S).setDepth(D_AMBIENT).play({ key: "Butterfly", startFrame: b * 4 });
+            this.butterflies.push({ spr, vx: (b ? -1 : 1) * (22 + b * 6), baseY, phase: b * 2 });
           }
 
-          // ── Player ────────────────────────────────────────────────────────────
+          // ── Player (in front of the planks, behind the ground) ─────────────────
           const startX = theme.spawnXFrac !== undefined
             ? Math.round(theme.spawnXFrac * width)
             : (this.entryFromLeft ? 80 : width - 80);
-          const startY = groundY - (theme.spawnYAbove ?? 32);
-          this.player = this.physics.add.sprite(startX, startY, "rp2-idle-east-0")
-            .setScale(1.5).setDepth(D_PLAYER);
+          // Body bottom = sprite centre + 13 native rows (26px); the old sprite's
+          // was +6px, so shift to keep the same spawn height.
+          const startY = groundY - (theme.spawnYAbove ?? 32) + 6 - 13 * S;
+          this.player = this.physics.add.sprite(startX, startY, "pd-Idle-0")
+            .setScale(S).setDepth(D_PLAYER);
+          // Body in frame px (scaled by S): ~34x42 on screen, bottom on the feet row.
           (this.player.body as Phaser.Physics.Arcade.Body)
-            .setSize(22, 28)
-            .setOffset(13, 10);
+            .setSize(17, 21)
+            .setOffset(21, 26);
           if (!this.entryFromLeft) this.player.setFlipX(true);
 
           // Ground collision (solid)
@@ -760,20 +986,10 @@ export function PlatformerGame() {
             () => (this.player.body as Phaser.Physics.Arcade.Body).velocity.y >= 0
           );
 
-          // ── Foreground props (flowers etc. — in front of player) ──────────────
-          for (const prop of resolvedProps.filter(p => p.layer === "fg")) {
-            if (!this.textures.exists(prop.key)) continue;
-            const img = this.add.image(
-              Math.round(prop.xFrac * width),
-              groundY - (prop.yAbove ?? 0),
-              prop.key
-            ).setOrigin(0.5, 1).setScale(prop.scale ?? 1).setDepth(D_FGPROP);
-            if (prop.flipX) img.setFlipX(true);
-          }
-
           this.player.play("Idle");
 
           // ── Input ─────────────────────────────────────────────────────────────
+          // Escape is handled by the React wrapper (window keydown → "game-esc").
           this.cursors  = this.input.keyboard!.createCursorKeys();
           this.wasd     = {
             left:  this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.A),
@@ -784,32 +1000,30 @@ export function PlatformerGame() {
           this.jumpKey  = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
           this.enterKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.ENTER);
           this.shiftKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.SHIFT);
-          this.escKey   = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
 
           // Camera follows the panda across the world. On screens >= world width
           // there's nothing to scroll (bounds == viewport), so desktop is unchanged.
+          this.cameras.main.setZoom(this.zoom);
           this.cameras.main.setBounds(0, 0, width, height);
+          this.cameras.main.setRoundPixels(true);
           this.cameras.main.startFollow(this.player, true, 0.15, 0.15);
           this.cameras.main.fadeIn(200, 0, 0, 0);
         }
 
-        update() {
+        update(time: number, delta: number) {
           if (this.transitioning) return;
-
-          // ESC — navigate to /boring (React handler decides if modal is open first)
-          if (Phaser.Input.Keyboard.JustDown(this.escKey)) {
-            window.dispatchEvent(new CustomEvent("game-esc"));
-          }
 
           const body     = this.player.body as Phaser.Physics.Arcade.Body;
           const onGround = body.blocked.down;
           const width    = this.worldW; // world width — camera scrolls within it
+          const dt       = delta / 1000;
+          const uiOpen   = uiOpenRef.current;
 
           // Touch controls (mobile) feed the same input as the keyboard.
           // jump/action are one-shot: read then clear so a tap fires once.
           const touch = touchRef.current;
-          const left  = this.cursors.left.isDown  || this.wasd.left.isDown  || touch.left;
-          const right = this.cursors.right.isDown || this.wasd.right.isDown || touch.right;
+          let left  = this.cursors.left.isDown  || this.wasd.left.isDown  || touch.left;
+          let right = this.cursors.right.isDown || this.wasd.right.isDown || touch.right;
           const sprint = this.shiftKey.isDown;
           let jumpPressed =
             Phaser.Input.Keyboard.JustDown(this.cursors.up) ||
@@ -819,15 +1033,32 @@ export function PlatformerGame() {
           let actionPressed = Phaser.Input.Keyboard.JustDown(this.enterKey);
           if (touch.actionQueued) { actionPressed = true; touch.actionQueued = false; }
 
+          // While a modal / ESC menu is open: no movement, no joke, idle timer held.
+          if (uiOpen) {
+            left = right = jumpPressed = actionPressed = false;
+            this.lastInputTime = time;
+            this.hideJoke();
+          }
+
+          // HUD: hidden while an overlay is open; the touch hint fades out
+          // after the first move.
+          if (this.hud) {
+            if (this.hudFadesOnMove && !this.hudFaded && (left || right)) {
+              this.hudFaded = true;
+              this.tweens.add({ targets: this.hud, alpha: 0, duration: 600, delay: 1200 });
+            }
+            this.hud.setVisible(!uiOpen);
+          }
+
           const speed    = sprint ? this.SPEED * 1.75 : this.SPEED;
-          const anyInput = left || right || jumpPressed;
-          const idleMs   = this.time.now - this.lastInputTime;
+          const anyInput = left || right || jumpPressed || actionPressed;
 
           // Any input resets idle timer and hides active joke bubble
           if (anyInput) {
-            this.lastInputTime = this.time.now;
+            this.lastInputTime = time;
             this.hideJoke();
           }
+          const idleMs = time - this.lastInputTime;
 
           // ── Normal movement ────────────────────────────────────────────────────
           if (left)       { body.setVelocityX(-speed); this.player.setFlipX(true); }
@@ -836,31 +1067,46 @@ export function PlatformerGame() {
 
           if (jumpPressed && onGround) body.setVelocityY(this.JUMP_VY);
 
+          // Landing: short squash when touching down without moving
+          if (onGround && !this.wasOnGround && !(left || right)) {
+            this.landUntil = time + 250;
+            this.player.play("Land", true);
+          }
+          this.wasOnGround = onGround;
+
           // Animation state machine
           if (!onGround) {
             this.player.play("Jump", true);
           } else if (left || right) {
+            this.landUntil = 0;
             this.player.play(sprint ? "Run" : "Walk", true);
+          } else if (time < this.landUntil) {
+            // keep playing Land
           } else if (idleMs >= this.IDLE_DELAY) {
-            // 3s+ idle — face viewer (south idle)
-            this.player.play("IdleSouth", true);
-            if (idleMs >= 10000 && !this.jokeShown) this.showJoke();
+            // 3s+ idle — look around
+            this.player.play("LookAround", true);
+            if (idleMs >= this.JOKE_DELAY && !this.jokeShown && !uiOpen) this.showJoke();
           } else {
-            // Just stopped — play east idle immediately
             this.player.play("Idle", true);
           }
 
-          // Keep joke bubble over panda's head
+          // Keep joke bubble's tail on the panda's head
           if (this.jokeBubble) {
-            this.jokeBubble.setPosition(this.player.x, this.player.y - 70);
+            this.jokeBubble.setPosition(Math.round(this.player.x), Math.round(this.player.y - 40));
           }
 
-          // Mist drift (chunky individual images)
-          const dt = this.game.loop.delta / 1000;
+          // ── Ambient motion ─────────────────────────────────────────────────────
           for (const ms of this.mistSprites) {
             ms.img.x += ms.vx * dt;
-            if (ms.vx > 0 && ms.img.x > width + 100) ms.img.x = -100;
-            if (ms.vx < 0 && ms.img.x < -100)        ms.img.x = width + 100;
+            if (ms.vx > 0 && ms.img.x > width + 160) ms.img.x = -160;
+            if (ms.vx < 0 && ms.img.x < -160)        ms.img.x = width + 160;
+          }
+          const t = time / 1000;
+          for (const b of this.butterflies) {
+            b.spr.x += b.vx * dt;
+            b.spr.y = Math.round(b.baseY + Math.sin(t * 1.6 + b.phase) * 14 + Math.sin(t * 4.1 + b.phase) * 4);
+            if (b.vx > 0 && b.spr.x > width + 40) b.spr.x = -40;
+            if (b.vx < 0 && b.spr.x < -40)        b.spr.x = width + 40;
           }
 
           // ── Sign proximity (modal triggers) ────────────────────────────────────
@@ -871,17 +1117,46 @@ export function PlatformerGame() {
               break;
             }
           }
-          if (nearSignIdx !== this.activeSignIdx) {
-            if (this.activeSignIdx >= 0)
-              this.tweens.add({ targets: this.signHints[this.activeSignIdx], alpha: 0, duration: 150 });
-            if (nearSignIdx >= 0)
-              this.tweens.add({ targets: this.signHints[nearSignIdx], alpha: 1, duration: 150 });
-            this.activeSignIdx = nearSignIdx;
+          this.activeSignIdx = nearSignIdx;
+          // The keycap shows only when the panda is at the sign, on (or near)
+          // the ground — not high in the tree above it.
+          const nearGround = body.bottom >= this.groundY - 24;
+          for (let i = 0; i < this.signHints.length; i++) {
+            const show = i === nearSignIdx && nearGround && !uiOpen;
+            if (show !== this.signHintShown[i]) {
+              this.signHintShown[i] = show;
+              this.tweens.add({ targets: this.signHints[i], alpha: show ? 1 : 0, duration: 150 });
+            }
           }
           if (nearSignIdx >= 0 && actionPressed) {
             window.dispatchEvent(new CustomEvent("open-modal", {
               detail: { modalId: this.signDefs[nearSignIdx].modalId },
             }));
+          }
+
+          // ── Off-screen sign cues ───────────────────────────────────────────────
+          const cues = this.edgeCues;
+          if (cues.left && cues.right) {
+            const view = this.cameras.main.worldView;
+            let li = -1, ri = -1;
+            for (let i = 0; i < this.signDefs.length; i++) {
+              const x = this.signDefs[i].x;
+              if (x + 24 < view.x) li = i;                       // nearest to the left
+              else if (x - 24 > view.right && ri < 0) ri = i;    // nearest to the right
+            }
+            // On the dark soil just under the grass line: ground level, clear backdrop.
+            const y = (this.groundY + 16 * S) * this.zoom;       // screen px (no vertical scroll)
+            const place = (img: Phaser.GameObjects.Image, idx: number, side: "l" | "r") => {
+              const on = idx >= 0 && !uiOpen;
+              img.setVisible(on);
+              if (!on) return;
+              const key = `edge-${side}-${this.signDefs[idx].modalId}`;
+              if (img.texture.key !== key) img.setTexture(key);
+              const [hx, hy] = this.hudPos(side === "l" ? 6 : this.scale.width - 6, y);
+              img.setPosition(Math.round(hx), Math.round(hy));
+            };
+            place(cues.left, li, "l");
+            place(cues.right, ri, "r");
           }
 
           // ── Social proximity (link triggers) ───────────────────────────────────
@@ -892,13 +1167,7 @@ export function PlatformerGame() {
               break;
             }
           }
-          if (nearSocialIdx !== this.activeSocial) {
-            if (this.activeSocial >= 0)
-              this.tweens.add({ targets: this.socialHints[this.activeSocial], alpha: 0, duration: 150 });
-            if (nearSocialIdx >= 0)
-              this.tweens.add({ targets: this.socialHints[nearSocialIdx], alpha: 1, duration: 150 });
-            this.activeSocial = nearSocialIdx;
-          }
+          this.activeSocial = nearSocialIdx;
           // Prefer the sign (modal) when standing near both — avoids a single
           // press firing a modal and a social link at the same x position.
           if (nearSocialIdx >= 0 && nearSignIdx < 0 && actionPressed) {
@@ -908,7 +1177,7 @@ export function PlatformerGame() {
           }
 
           // Room exits
-          const half  = this.player.displayWidth / 2;
+          const half  = (body.width / 2) + 8;
           if (this.player.x < -half + 4 && this.roomIndex > 0) {
             this.startTransition(this.roomIndex - 1, false);
           } else if (this.player.x > width + half - 4 && this.roomIndex < ROOMS.length - 1) {
@@ -930,46 +1199,46 @@ export function PlatformerGame() {
           if (!jokes.length) return;
           const joke = jokes[Math.floor(Math.random() * jokes.length)];
 
-          const pad   = 14;
-          const maxW  = 220;
-          const tailH = 10;
-          const jokeFont = "Comic Sans MS, Chalkboard SE, Marker Felt, cursive";
-
-          // Probe text dimensions then discard
-          const probe = this.add.text(0, -9999, joke, {
-            fontFamily: jokeFont, fontSize: "15px",
-            wordWrap: { width: maxW - pad * 2 },
+          // Balanced lines, crisp text, drawn with the panel at native scale.
+          const txt = rasterPixelText(PIXEL_FONT, joke, {
+            fill: INK, outline: null, maxWidth: 128, align: "center",
           });
-          const bw = Math.min(Math.ceil(probe.width)  + pad * 2, maxW);
-          const bh = Math.ceil(probe.height) + pad * 2;
-          probe.destroy();
-
-          // Bubble graphics — off-white, slightly green-tinted
-          const gfx = this.add.graphics();
-          gfx.fillStyle(0xeef8ee, 0.96);
-          gfx.lineStyle(1.5, 0x5aaa6a, 0.85);
-          gfx.fillRoundedRect(-bw / 2, -(bh + tailH), bw, bh, 8);
-          gfx.strokeRoundedRect(-bw / 2, -(bh + tailH), bw, bh, 8);
-          // Tail pointer
-          gfx.fillStyle(0xeef8ee, 0.96);
-          gfx.fillTriangle(-7, -tailH, 7, -tailH, 0, 0);
-
-          const txt = this.add.text(0, -(bh / 2 + tailH), joke, {
-            fontFamily: jokeFont, fontSize: "15px",
-            color: "#1a3a1a",
-            wordWrap: { width: maxW - pad * 2 },
-            align: "center",
-          }).setOrigin(0.5, 0.5);
-
-          this.jokeBubble = this.add.container(
-            this.player.x, this.player.y - 70, [gfx, txt]
-          ).setDepth(25);
+          const pad = 5, tail = 5;
+          const bw = txt.w + pad * 2, bh = txt.h + pad * 2 - 2;
+          // In the tree the bubble leans out over open sky instead of covering
+          // the crown: the tail stays on the panda, the panel shifts outward.
+          const treeX = this.worldW * 0.5;
+          const dx = this.player.x - treeX;
+          const side = Math.abs(dx) < 200 ? (dx >= 0 ? 1 : -1) : 0;
+          const tailX = side > 0 ? 8 : side < 0 ? bw - 9 : Math.floor(bw / 2);
+          const c = document.createElement("canvas");
+          c.width = bw; c.height = bh + tail;
+          const ctx = c.getContext("2d")!;
+          ctx.fillStyle = INK;
+          ctx.fillRect(1, 0, bw - 2, bh); ctx.fillRect(0, 1, bw, bh - 2);
+          ctx.fillStyle = CREAM;
+          ctx.fillRect(2, 1, bw - 4, bh - 2); ctx.fillRect(1, 2, bw - 2, bh - 4);
+          // stepped tail
+          for (let i = 0; i < tail; i++) {
+            const w = Math.max(0, 5 - i * 2);
+            ctx.fillStyle = INK;
+            ctx.fillRect(tailX - Math.floor(w / 2) - 1, bh - 1 + i, w + 2, 1);
+            if (w > 0) { ctx.fillStyle = CREAM; ctx.fillRect(tailX - Math.floor(w / 2), bh - 1 + i, w, 1); }
+          }
+          ctx.drawImage(txt.canvas, pad, pad - 1);
+          const key = this.canvasTexture(`joke-${this.textSeq++}`, c);
+          this.jokeBubble = this.add.image(Math.round(this.player.x), Math.round(this.player.y - 40), key)
+            .setOrigin((tailX + 0.5) / bw, 1).setScale(S).setDepth(26);
         }
 
         private hideJoke(): void {
           if (!this.jokeShown) return;
           this.jokeShown = false;
-          this.jokeBubble?.destroy();
+          if (this.jokeBubble) {
+            const key = this.jokeBubble.texture.key;
+            this.jokeBubble.destroy();
+            if (this.textures.exists(key)) this.textures.remove(key);
+          }
           this.jokeBubble = null;
         }
 
@@ -988,9 +1257,10 @@ export function PlatformerGame() {
 
       const game = new Phaser.Game({
         type: Phaser.AUTO,
-        parent: containerRef.current!,
-        backgroundColor: "#0a1e10",
+        parent: containerRef.current,
+        backgroundColor: "#1c2a26",
         pixelArt: true,
+        roundPixels: true,
         scale: {
           mode: Phaser.Scale.RESIZE,
           autoCenter: Phaser.Scale.CENTER_BOTH,
@@ -1013,7 +1283,7 @@ export function PlatformerGame() {
     return () => {
       aborted = true;
       if (gameRef.current) {
-        (gameRef.current as { destroy: (r: boolean) => void }).destroy(true);
+        gameRef.current.destroy(true);
         gameRef.current = null;
       }
     };
@@ -1025,7 +1295,7 @@ export function PlatformerGame() {
       {loadError && <GameLoader error />}
       {modal && <Modal modalId={modal} onClose={() => setModal(null)} isTouch={isTouch} />}
       {showEscMenu && <EscMenu onClose={() => setShowEscMenu(false)} />}
-      {isTouch && !loading && !loadError && (
+      {isTouch && !loading && !loadError && !modal && !showEscMenu && (
         <TouchControls
           touchRef={touchRef}
           onPause={() => window.dispatchEvent(new CustomEvent("game-esc"))}

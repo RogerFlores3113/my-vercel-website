@@ -19,7 +19,7 @@ export function GameLoader({ error }: { error?: boolean }) {
 
   return (
     <div className="game-loader">
-      <div className="pixel-spinner" aria-label="Loading game..." />
+      <div className="pixel-spinner" role="status" aria-label="Loading game..." />
     </div>
   );
 }

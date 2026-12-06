@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono, Nunito } from "next/font/google";
+import { Geist, Geist_Mono, Nunito, Pixelify_Sans } from "next/font/google";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -15,6 +15,13 @@ const geistMono = Geist_Mono({
 // Loaded so Phaser game text can use Nunito for a lighthearted feel
 const nunito = Nunito({
   variable: "--font-nunito",
+  subsets: ["latin"],
+  display: "swap",
+});
+
+// Pixel font for game UI (overlays, splash, and Phaser text via --font-pixel on <body>)
+const pixelify = Pixelify_Sans({
+  variable: "--font-pixel",
   subsets: ["latin"],
   display: "swap",
 });
@@ -43,7 +50,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className={`${geistSans.variable} ${geistMono.variable} ${nunito.variable} antialiased`}>
+      <body className={`${geistSans.variable} ${geistMono.variable} ${nunito.variable} ${pixelify.variable} antialiased`}>
         {children}
       </body>
     </html>
