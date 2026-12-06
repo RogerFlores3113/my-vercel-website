@@ -772,7 +772,8 @@ a {
   align-items: center;
   gap: 10px;
   font-family: var(--font-pixel), monospace;
-  font-size: 16px;
+  /* Same ~12px cap height as the footer link. */
+  font-size: 19px;
 }
 
 /* ESC menu */
@@ -1124,6 +1125,9 @@ a {
     background-size: 192px 96px;
   }
   .gm-title { max-width: 140px; font-size: 20px; }
+  /* Pause menu: the .gm-banner rule above would pull "Continue" up under the
+     plank (-8px); keep ~8 art px (16px+) of air like on desktop. */
+  .gm-banner.gm-banner--menu { margin-bottom: 10px; }
   /* Close key inside the frame, centred on the 2x plank (centre ~47px). */
   .gm-modal .gm-close { top: 24px; right: 4px; }
 }

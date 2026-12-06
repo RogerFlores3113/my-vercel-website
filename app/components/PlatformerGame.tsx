@@ -462,6 +462,9 @@ export function PlatformerGame() {
         private signHintShown: boolean[] = [];
         private unreadMarks: Array<Phaser.GameObjects.Image | null> = [];
         private activeSignIdx = -1;
+        // World rects [x0, y0, x1, y1] of each sign's label plus the badge /
+        // keycap slot above it, which the speech bubble keeps clear of.
+        private signRects: Array<[number, number, number, number]> = [];
         // Off-screen sign cues (narrow screens): "< About Me" / "Reading >"
         private edgeCues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null } =
           { left: null, right: null };
@@ -532,6 +535,7 @@ export function PlatformerGame() {
           this.signHints      = [];
           this.signHintShown  = [];
           this.unreadMarks    = [];
+          this.signRects      = [];
           this.activeSignIdx  = -1;
           this.edgeCues       = { left: null, right: null };
           this.socialCues     = { left: null, right: null };
@@ -758,7 +762,8 @@ export function PlatformerGame() {
           // ── Depth order (back → front) ─────────────────────────────────────────
           const D_FAR = 0, D_MID = 1, D_NEAR = 3, D_TREE = 4, D_BGPROP = 5,
                 D_COVER = 6, D_SIGN = 7, D_PLATFORM = 12, D_PLAYER = 13,
-                D_GROUND = 14, D_SOCIAL = 15, D_AMBIENT = 20, D_HINT = 25, D_UI = 30;
+                D_GROUND = 14, D_SOCIAL = 15, D_HINT = 25, D_UI = 30;
+          // Butterflies fly at D_SIGN - 0.5: in front of the grass cover, behind the signs.
 
           // ── Parallax backgrounds ──────────────────────────────────────────────
           // Integer-scaled, tiled with alternating mirrored copies so seams match.
@@ -924,6 +929,7 @@ export function PlatformerGame() {
           this.signDefs  = [];
           this.signHints = [];
           this.unreadMarks = [];
+          this.signRects = [];
           const keycap = this.keycapTexture(touchLike ? "READ" : "ENTER");
           const unread = this.unreadTexture();
           for (const sd of theme.signs) {
@@ -946,6 +952,17 @@ export function PlatformerGame() {
               top + Math.round(spec.label[1] - t.capMid) * S,
               lk,
             ).setOrigin(0, 0).setScale(S).setDepth(D_SIGN + 0.1);
+            {
+              const lx = left + Math.round(spec.label[0] - t.w / 2) * S;
+              const ly = top + Math.round(spec.label[1] - t.capMid) * S;
+              const kw = (this.textures.get(keycap).getSourceImage() as HTMLCanvasElement).width;
+              const half = Math.max(t.w / 2, kw / 2) * S;
+              const cx = left + spec.label[0] * S;
+              this.signRects.push([
+                Math.min(lx, cx - half) - 3 * S, top + (spec.top - 34) * S,
+                Math.max(lx + t.w * S, cx + half) + 3 * S, ly + t.h * S + 2 * S,
+              ]);
+            }
             // Unread marker above the board, until the modal is opened once.
             if (!READ_SIGNS.has(sd.modalId)) {
               const mark = this.add.image(left + spec.label[0] * S, top + (spec.top - 1) * S, unread)
@@ -994,9 +1011,9 @@ export function PlatformerGame() {
                 .setOrigin(0, 0).setScale(S).setDepth(D_SOCIAL + 0.1);
               badgeImg.setInteractive({ useHandCursor: true });
               badgeImg.on("pointerdown", () => window.open(soc.url, "_blank"));
-              // "click me!" directly under the GitHub frame, on the stone
+              // "click me!" ("tap me!" on touch) directly under the GitHub frame, on the stone
               if (soc.label === "GitHub")
-                this.pixelText(sx, frameTop + LABEL_TOP, "click me!", { origin: [0.5, 0], key: "click-me" })
+                this.pixelText(sx, frameTop + LABEL_TOP, touchLike ? "tap me!" : "click me!", { origin: [0.5, 0], key: "click-me" })
                   .setDepth(D_SOCIAL + 0.2);
             }
             this.socialCueY = frameTop + FRAME / 2;
@@ -1042,7 +1059,7 @@ export function PlatformerGame() {
           for (let b = 0; b < 2; b++) {
             const baseY = groundY - 110 - b * 70;
             const spr = this.add.sprite(Math.round(width * (0.3 + b * 0.4)), baseY, "butterfly-0")
-              .setScale(S).setDepth(D_AMBIENT).play({ key: "Butterfly", startFrame: b * 4 });
+              .setScale(S).setDepth(D_SIGN - 0.5).play({ key: "Butterfly", startFrame: b * 4 });
             this.butterflies.push({ spr, vx: (b ? -1 : 1) * (22 + b * 6), baseY, phase: b * 2 });
           }
 
@@ -1377,66 +1394,74 @@ export function PlatformerGame() {
           this.jokeShown = true;
           const jokes: string[] = this.cache.json.get("dad-jokes") ?? [];
           if (!jokes.length) return;
-          this.showBubble(jokes[Math.floor(Math.random() * jokes.length)]);
+          // On the ground near a sign, skip the joke rather than cover a label.
+          this.showBubble(jokes[Math.floor(Math.random() * jokes.length)], true);
         }
 
-        // Leftmost / rightmost opaque crown pixel (world x) across world rows y0..y1.
-        private crownExtent(y0: number, y1: number): [number, number] | null {
-          const m = this.treeMask;
-          if (!m) return null;
-          let lo = Infinity, hi = -Infinity;
-          const r0 = Math.max(0, Math.floor((y0 - m.y) / S)), r1 = Math.min(m.h - 1, Math.ceil((y1 - m.y) / S));
-          for (let r = r0; r <= r1; r++) for (let q = 0; q < m.w; q++) {
-            if (m.a[(r * m.w + q) * 4 + 3] === 0) continue;
-            if (q < lo) lo = q;
-            if (q > hi) hi = q;
-          }
-          return hi < lo ? null : [m.x + lo * S, m.x + (hi + 1) * S];
-        }
-
-        // Speech bubble over the panda: balanced crisp text on a cream panel,
-        // drawn at native scale. The tail tip stays on the panda's head; in the
-        // tree the panel leans out past the crown into open sky, and it is
-        // always kept inside the view.
-        private showBubble(text: string): void {
+        // Speech bubble by the panda: balanced crisp text on a cream panel,
+        // drawn at native scale with a short stepped tail whose tip sits just
+        // above the panda's head. The panel goes above-right of the head where
+        // it can (else above-left / centred), always inside the view, and
+        // keeps clear of the sign labels and their badge/keycap slot; it
+        // prefers the placement that covers the least of the tree crown.
+        // Returns false (and shows nothing) when `avoidSigns` is set and no
+        // placement clears the signs.
+        private showBubble(text: string, avoidSigns = false): boolean {
           this.hideBubbleImage();
+          const view = this.cameras.main.worldView;
+          const maxWidth = view.width / S < 260 ? 100 : 128;
           const txt = rasterPixelText(PIXEL_FONT, text, {
-            fill: INK, outline: null, maxWidth: 128, align: "center",
+            fill: INK, outline: null, maxWidth, align: "center",
           });
           const pad = 5;
           const bw = txt.w + pad * 2, bh = txt.h + pad * 2 - 2;
           const ax = Math.round(this.player.x), ay = Math.round(this.player.y - this.BUBBLE_DY); // tail tip (world)
-          const body = this.player.body as Phaser.Physics.Arcade.Body;
-          const view = this.cameras.main.worldView;
-          const inTree = body.bottom < this.groundY - 24 && Math.abs(this.player.x - this.worldW * 0.5) < 220;
+          const R = 8;                       // tail cream rows, from the panel's border row down to the tip
+          const LEAN = 4;                    // most the tail leans sideways (native px)
+          const top = ay - (bh + R) * S;     // panel top (world)
           const clampLeft = (l: number) =>
             Math.round(Math.max(view.x + 4, Math.min(view.right - 4 - bw * S, l)) / S) * S;
-          // Out of the tree: centred over the panda with a short tail.
-          let tail = 5;                                        // native rows
-          let left = clampLeft(ax - Math.floor(bw / 2) * S);   // world x of the panel
-          if (inTree) {
-            // Try a few heights; at each, clear the crown's edge on the panda's
-            // side, and keep the shortest tail that isn't too flat to read.
-            const side = this.player.x >= this.worldW * 0.5 ? 1 : -1;
-            let best = Infinity;
-            for (let t = 8; t <= 36; t += 2) {
-              const bottom = ay - t * S, top = bottom - bh * S;
-              const ext = this.crownExtent(top, bottom);
-              let l = ax - Math.floor(bw / 2) * S;
-              if (ext) l = side > 0 ? Math.max(ax - 10 * S, ext[1] + 2 * S)
-                                    : Math.min(ax + 10 * S - bw * S, ext[0] - 2 * S - bw * S);
-              l = clampLeft(l);
-              const root = Math.max(l + 6 * S, Math.min(l + (bw - 7) * S, ax));
-              const run = Math.abs(root - ax) / S;
-              const len = Math.hypot(run, t) + (t < 0.5 * run ? 1000 : 0);
-              if (len < best - 1) { best = len; tail = t; left = l; }
+          const overlap = (r: [number, number, number, number], l: number) =>
+            Math.max(0, Math.min(r[2], l + bw * S) - Math.max(r[0], l)) *
+            Math.max(0, Math.min(r[3], top + bh * S) - Math.max(r[1], top));
+          const crownCover = (l: number) => {
+            const m = this.treeMask;
+            if (!m) return 0;
+            let n = 0, all = 0;
+            for (let y = top; y < top + bh * S; y += 2 * S) for (let x = l; x < l + bw * S; x += 2 * S) {
+              all++;
+              const q = Math.floor((x - m.x) / S), r = Math.floor((y - m.y) / S);
+              if (q >= 0 && r >= 0 && q < m.w && r < m.h && m.a[(r * m.w + q) * 4 + 3] > 0) n++;
             }
+            return all ? n / all : 0;
+          };
+          // Candidates: tip near the panel's left end (above-right), its right
+          // end (above-left), or the middle.
+          const cands = [
+            { l: ax - 9 * S, pref: 0 },
+            { l: ax - (bw - 9) * S, pref: 0.15 },
+            { l: ax - Math.floor(bw / 2) * S, pref: 0.1 },
+          ];
+          let best: { l: number; score: number; signs: number } | null = null;
+          for (const c of cands) {
+            const l = clampLeft(c.l);
+            const tipX = Math.round((ax - l) / S);
+            const rootC = Math.max(6, Math.min(bw - 7, tipX));
+            const lean = Math.abs(rootC - tipX);
+            let signs = 0;
+            for (const r of this.signRects) signs += overlap(r, l);
+            const score = (signs > 0 ? 1000 + signs / (S * S) : 0) + crownCover(l) + c.pref +
+              Math.max(0, lean - LEAN) * 0.2;
+            if (!best || score < best.score) best = { l, score, signs };
           }
+          if (!best || (avoidSigns && best.signs > 0)) return false;
+          const left = best.l;
           // Native coords relative to the panel's top-left.
           const tipX = Math.round((ax - left) / S);
-          const baseX = Math.max(6, Math.min(bw - 7, tipX));   // tail root on the panel's bottom edge
-          const cx0 = Math.min(0, tipX - 1), cx1 = Math.max(bw, tipX + 2);
-          const cw = cx1 - cx0, ch = bh + tail;
+          // Tail root on the panel's bottom edge, at most LEAN px from the tip.
+          const rootC = Math.max(6, Math.min(bw - 7, tipX + Math.max(-LEAN, Math.min(LEAN, 3 * Math.sign(bw / 2 - tipX)))));
+          const cx0 = Math.min(0, tipX - 3), cx1 = Math.max(bw, tipX + 4);
+          const cw = cx1 - cx0, ch = bh + R;
           const ox = -cx0;                                      // panel offset in the canvas
           const c = document.createElement("canvas");
           c.width = cw; c.height = ch;
@@ -1445,28 +1470,29 @@ export function PlatformerGame() {
           ctx.fillRect(ox + 1, 0, bw - 2, bh); ctx.fillRect(ox, 1, bw, bh - 2);
           ctx.fillStyle = CREAM;
           ctx.fillRect(ox + 2, 1, bw - 4, bh - 2); ctx.fillRect(ox + 1, 2, bw - 2, bh - 4);
-          // Tail: a wedge tapering from ~5px at its root on the panel edge to
-          // 1px at the tip, cream with a 1px ink outline (open into the panel).
-          const rx = ox + baseX + 0.5, ry = bh - 1, dx = ox + tipX + 0.5 - rx, dy = ch - 0.5 - ry;
-          const dd = dx * dx + dy * dy;
+          // Tail: a stepped wedge, 6px wide where it opens into the panel and
+          // 1px at the tip, cream with a 1px ink outline (same stroke as the
+          // panel border). Row 0 is the panel's bottom border row.
           const mask = new Uint8Array(cw * ch);
-          for (let y = bh - 1; y < ch; y++) for (let x = 0; x < cw; x++) {
-            const vx = x + 0.5 - rx, vy = y + 0.5 - ry;
-            const t = Math.max(0, Math.min(1, (vx * dx + vy * dy) / dd));
-            const ex = vx - t * dx, ey = vy - t * dy;
-            if (Math.hypot(ex, ey) <= 2.6 * (1 - t) + 0.5 * t) mask[y * cw + x] = 1;
+          for (let i = 0; i < R; i++) {
+            const w = Math.max(1, Math.round(6 - 5 * i / (R - 1)));
+            const cc = ox + rootC + (tipX - rootC) * i / (R - 1);
+            const x0 = Math.round(cc - (w - 1) / 2);
+            for (let x = x0; x < x0 + w; x++) if (x >= 0 && x < cw) mask[(bh - 1 + i) * cw + x] = 1;
           }
           const at = (x: number, y: number) => x >= 0 && y >= 0 && x < cw && y < ch && mask[y * cw + x] === 1;
           for (let y = bh - 1; y < ch; y++) for (let x = 0; x < cw; x++) {
             if (at(x, y)) { ctx.fillStyle = CREAM; ctx.fillRect(x, y, 1, 1); continue; }
             if (y < bh) continue;
-            if (at(x - 1, y) || at(x + 1, y) || at(x, y - 1) || at(x, y + 1) ||
+            if (at(x - 1, y) || at(x + 1, y) || at(x, y - 1) ||
                 at(x - 1, y - 1) || at(x + 1, y - 1)) { ctx.fillStyle = INK; ctx.fillRect(x, y, 1, 1); }
           }
           ctx.drawImage(txt.canvas, ox + pad, pad - 1);
           const key = this.canvasTexture(`joke-${this.textSeq++}`, c);
+          // Anchor: the ink pixel just under the tip's last cream row.
           this.jokeBubble = this.add.image(ax, ay, key)
             .setOrigin((ox + tipX + 0.5) / cw, 1).setScale(S).setDepth(26);
+          return true;
         }
 
         private hideBubbleImage(): void {
