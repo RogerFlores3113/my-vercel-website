@@ -1295,7 +1295,7 @@ export function PlatformerGame() {
             if (mark) mark.setVisible(!show);
             if (show !== this.signHintShown[i]) {
               this.signHintShown[i] = show;
-              this.tweens.add({ targets: this.signHints[i], alpha: show ? 1 : 0, duration: 150 });
+              this.tweens.add({ targets: this.signHints[i], alpha: show ? 1 : 0, duration: 80 });
             }
           }
           if (nearSignIdx >= 0 && actionPressed) {
