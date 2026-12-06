@@ -7,8 +7,10 @@ import { GITHUB_URL, LINKEDIN_URL } from "@/app/lib/socialLinks";
 import { Modal, EscMenu, TouchControls } from "./GameOverlays";
 
 // ─── Room config (order = left-to-right in the world) ─────────────────────────
+// Walk off the right edge of the grove into the lakeshore, and back.
 const ROOMS = [
-  { key: "landing" },
+  { key: "grove" },
+  { key: "lakeshore" },
 ] as const;
 
 // The room is laid out against a logical world at least this wide, so a narrow
@@ -24,20 +26,24 @@ const S = 2;
 // All refreshed art lives under /public/game.
 const G = "/game";
 
-// Panda animations (68x68 frames, facing east; flipX for west).
+// Panda animations (68x68 frames, facing east; flipX for west). The sitting
+// frames face the camera; they keep the facing's flipX so the sit-down turn
+// starts from the side the panda was looking.
 // `dy` shifts frames vertically (native px) so the feet of every animation sit
 // on the same baseline row (46). Land sinks as the panda sits, so it is
 // corrected per frame.
 const PANDA_ANIMS: Record<string, {
-  dir: string; frames: number; frameRate: number; repeat: number;
+  dir: string; file?: string; frames: number; frameRate: number; repeat: number;
   repeatDelay?: number; dy: number | number[];
 }> = {
-  Idle:       { dir: "idle",        frames: 8, frameRate: 8,  repeat: -1, dy: 2 },
-  Walk:       { dir: "slow_run",    frames: 8, frameRate: 12, repeat: -1, dy: 1 },
-  Run:        { dir: "run",         frames: 8, frameRate: 15, repeat: -1, dy: 1 },
-  Jump:       { dir: "jump",        frames: 8, frameRate: 10, repeat: 0,  dy: 0 },
-  LookAround: { dir: "look_around", frames: 9, frameRate: 8,  repeat: -1, repeatDelay: 1400, dy: 0 },
-  Land:       { dir: "land",        frames: 4, frameRate: 16, repeat: 0,  dy: [0, -3, -3, -4] },
+  Idle:    { dir: "idle",     frames: 8, frameRate: 8,  repeat: -1, dy: 2 },
+  Walk:    { dir: "slow_run", frames: 8, frameRate: 12, repeat: -1, dy: 1 },
+  Run:     { dir: "run",      frames: 8, frameRate: 15, repeat: -1, dy: 1 },
+  Jump:    { dir: "jump",     frames: 8, frameRate: 10, repeat: 0,  dy: 0 },
+  Land:    { dir: "land",     frames: 4, frameRate: 16, repeat: 0,  dy: [0, -3, -3, -4] },
+  // Idle for a while: turn to the camera and sit (feet on row 44, like Idle).
+  SitDown: { dir: "sit_down", file: "south", frames: 3, frameRate: 7, repeat: 0,  dy: 2 },
+  Sit:     { dir: "sit",      file: "south", frames: 8, frameRate: 6, repeat: -1, repeatDelay: 900, dy: 2 },
 };
 // Normalised panda frame canvas. Source columns >= 57 only ever hold tail
 // pixels that wrapped around the frame edge (still the case in a few slow_run
@@ -49,6 +55,38 @@ const PANDA_W = 60, PANDA_H = 68, PANDA_SRC_W = 57;
 const PETAL_FRAMES = 6;
 
 function padN(n: number) { return String(n).padStart(3, "0"); }
+
+// ─── Lakeshore (room 1) art ───────────────────────────────────────────────────
+// Walkable parts of the shrine (props/shrine.png, 200x202): the art row a
+// plank's walking surface sits on, and the plank's width as a fraction of the
+// art's width. Rows were measured on the art; `bare` surfaces get no plank
+// (the stone plinth is walkable as drawn).
+const SHRINE_TIERS: Array<{ row: number; wFrac: number; bare?: boolean }> = [
+  { row: 176, wFrac: 0.76, bare: true },   // plinth top
+  { row: 66,  wFrac: 0.5 },                // lower roof, under the upper storey
+  { row: 36,  wFrac: 0.34 },               // upper roof
+];
+// Arrow signposts (props/sign-arrow-{right,left}.png, 48x64): a three-plank
+// board on a post. The board is too small for a two-line label, so it is
+// grown: KEEP_ROWS more rows in the middle plank (the arrow tip row is
+// repeated in the arrowhead columns so the point stays sharp), and columns
+// tiled in from a clean strip of planks. Columns and rows are measured on the art.
+type ArrowSpec = {
+  tipCols: [number, number];    // arrowhead columns (repeat the tip row there)
+  tipRow: number;
+  plankRows: [number, number];  // middle-plank rows repeated in the board columns
+  insertAt: number;             // first inserted column
+  chunk: [number, number];      // clean plank columns tiled into the gap
+  band: [number, number];       // board rows (top and bottom outline included)
+  face: [number, number];       // clear face columns, before widening
+  bolts: [number, number, number]; // bolt columns [from, to) and a clean column to copy over them
+};
+const ARROW_SPECS: Record<"left" | "right", ArrowSpec> = {
+  right: { tipCols: [30, 48], tipRow: 29, plankRows: [27, 31], insertAt: 26, chunk: [26, 30],
+           band: [21, 37], face: [10, 30], bolts: [20, 26, 14] },
+  left:  { tipCols: [0, 18],  tipRow: 29, plankRows: [27, 31], insertAt: 21, chunk: [18, 22],
+           band: [21, 37], face: [18, 38], bolts: [22, 28, 28] },
+};
 
 // Pixel font for in-game text. layout.tsx puts Pixelify Sans on <body> as the
 // CSS variable --font-pixel (next/font hashes the family name), so resolve it
@@ -339,6 +377,8 @@ type TouchState = { left: boolean; right: boolean; jumpQueued: boolean; actionQu
 
 // Signs whose modal has been opened this session (drives the "unread" marker).
 const READ_SIGNS = new Set<string>();
+// One-time things that should not repeat when walking back into a room.
+const SESSION = { nudged: false, touchHudFaded: false };
 
 // ─── PlatformerGame ────────────────────────────────────────────────────────────
 export function PlatformerGame() {
@@ -442,58 +482,85 @@ export function PlatformerGame() {
       if (aborted || gameRef.current || !containerRef.current) return;
 
       // ── Room layout ───────────────────────────────────────────────────────────
-      type PlatformDef = { xFrac: number; yAbove: number; w: number };
-      type SignDef   = { xFrac: number; modalId: string };
+      // x positions are [fraction of the world width, px offset]: most things
+      // hang off the room's centrepiece (x = [0.5, dx]) so the composition is
+      // the same on every screen, and wider worlds get more scenery at the edges.
+      // `top` is a plank's walking surface, px above the grass line. A jump
+      // clears ~90px (JUMP_VY 600, gravity 2000), so each step up is <= 76.
+      type X = [number, number];
+      type PlatformDef = { x: X; top: number; w: number; bare?: boolean };
+      type SignDef   = { x: X; modalId: string };
       type SocialDef = { xFrac: number; url: string; label: string };
       type RoomTheme = {
+        name: string;
         platforms: PlatformDef[];
         signs: SignDef[];
         socials?: SocialDef[];
-        spawnXFrac?: number;
-        spawnYAbove?: number;
+        spawn?: { x: X; top: number };      // first visit only
+        exit: { to: number; side: "left" | "right"; label: string };
       };
+      const SOCIALS: SocialDef[] = [
+        { xFrac: 0.25, url: LINKEDIN_URL, label: "LinkedIn" },
+        { xFrac: 0.50, url: GITHUB_URL,   label: "GitHub"   },
+        { xFrac: 0.75, url: "mailto:rflores3113@gmail.com", label: "Email" },
+      ];
 
       const THEMES: RoomTheme[] = [
-        { // 0 landing — red panda habitat at misty dawn
-          spawnXFrac: 0.50, spawnYAbove: 230,
+        { // 0 grove — the hero rhododendron at misty dawn
+          name: "grove",
+          spawn: { x: [0.5, -40], top: 274 },
           platforms: [
-            // Lower tier — outer two flank the signs (kept clear of the boards),
-            // inner two raised above the signs
-            { xFrac: 0.125, yAbove: 72,  w: 130 },
-            { xFrac: 0.38,  yAbove: 150, w: 110 },
-            { xFrac: 0.62,  yAbove: 150, w: 110 },
-            { xFrac: 0.87,  yAbove: 72,  w: 130 },
-            // Middle tier
-            { xFrac: 0.28, yAbove: 145, w: 120 },
-            { xFrac: 0.72, yAbove: 145, w: 120 },
-            // Upper tier — center platform, panda spawns here
-            { xFrac: 0.50, yAbove: 210, w: 140 },
-            // Top platform
-            { xFrac: 0.50, yAbove: 275, w: 100 },
+            // A low hop in the bamboo by the prayer flags
+            { x: [0, 72],      top: 66,  w: 84 },
+            // Left route into the crown: root step, branch fork, left dome
+            { x: [0.5, -176],  top: 68,  w: 80 },
+            { x: [0.5, -108],  top: 142, w: 96 },
+            { x: [0.5, -186],  top: 212, w: 84 },
+            // Fork between the lower and middle tiers (spawn)
+            { x: [0.5, -40],   top: 274, w: 110 },
+            // Right route: root step, branch, right dome, inner branch
+            { x: [0.5, 170],   top: 70,  w: 64 },
+            { x: [0.5, 132],   top: 146, w: 92 },
+            { x: [0.5, 194],   top: 216, w: 80 },
+            { x: [0.5, 128],   top: 286, w: 80 },
+            // Middle tier, then the perch under the top dome
+            { x: [0.5, 62],    top: 344, w: 90 },
+            { x: [0.5, -22],   top: 408, w: 104 },
           ],
           signs: [
-            { xFrac: 0.22, modalId: "landing"  },
-            { xFrac: 0.41, modalId: "projects" },
-            { xFrac: 0.59, modalId: "about"    },
-            { xFrac: 0.78, modalId: "reading"  },
+            { x: [0.5, -360], modalId: "landing"  },
+            { x: [0.5, 290],  modalId: "projects" },
           ],
-          socials: [
-            { xFrac: 0.25, url: LINKEDIN_URL, label: "LinkedIn" },
-            { xFrac: 0.50, url: GITHUB_URL,   label: "GitHub"   },
-            { xFrac: 0.75, url: "mailto:rflores3113@gmail.com",                     label: "Email"    },
+          socials: SOCIALS,
+          exit: { to: 1, side: "right", label: "Now\nReading" },
+        },
+        { // 1 lakeshore — a pavilion by the water
+          name: "lakeshore",
+          platforms: [
+            // The plinth and the two roofs are added from SHRINE_TIERS (tops 48,
+            // 268, 328). Either side climbs to the lower roof by its eave:
+            { x: [0.5, -240],  top: 116, w: 64 },
+            { x: [0.5, -214],  top: 182, w: 64 },
+            { x: [0.5, -176],  top: 236, w: 56 },   // on the left eave tip
+            { x: [0.5, 240],   top: 116, w: 64 },
+            { x: [0.5, 214],   top: 182, w: 64 },
+            { x: [0.5, 182],   top: 236, w: 56 },   // right eave tip, clear of the lantern
+            // Ledges out over the two signs
+            { x: [0.5, -360],  top: 232, w: 92 },
+            { x: [0.5, 330],   top: 236, w: 88 },
           ],
+          signs: [
+            { x: [0.5, -380], modalId: "about"   },
+            { x: [0.5, 400],  modalId: "reading" },
+          ],
+          socials: SOCIALS,
+          exit: { to: 0, side: "left", label: "About Me\nProjects" },
         },
       ];
+      const atX = (x: X, width: number) => Math.round(x[0] * width + x[1]);
 
       const SIGN_NAMES: Record<string, string> = {
         landing: "About Me", projects: "Projects", about: "Now", reading: "Reading",
-      };
-      // Transparent rows under each prop's lowest opaque pixel (native px), so
-      // every prop sits on the grass line.
-      const BOTTOM_PAD: Record<string, number> = {
-        "stone-lantern": 6, "fern-a": 6, "fern-b": 5, "mushrooms": 2, "rocks": 4,
-        "log": 11, "flowers-a": 3, "flowers-b": 3, "tall-grass": 2, "hero-tree": 0,
-        "bamboo": 0,
       };
       // 32x32 badges sit in the 56x56 stone frame's opening at (12, 12),
       // i.e. centred on it; both are drawn at S.
@@ -557,6 +624,18 @@ export function PlatformerGame() {
           vy: number; drift: number; amp: number; freq: number; phase: number;
         }> = [];
         private petalSpawns: Array<[number, number]> = [];
+        // Sky life: swallows (alone or in twos and threes) and now and then a
+        // heron cross the top of the sky.
+        private birds: Array<{
+          spr: Phaser.GameObjects.Sprite; kind: "swallow" | "heron";
+          x: number; vx: number; baseY: number; amp: number; freq: number; phase: number;
+          mode: "flap" | "glide" | "swoop"; modeLeft: number; dip: number;
+        }> = [];
+        private nextSwallowAt = 0;
+        private nextHeronAt = 0;
+        private skyBand: [number, number] = [0, 0];      // world y range for bird centres
+        private firstVisit = true;
+        private sitState: "none" | "down" | "sit" = "none";
         // Dad-joke bubble (also carries the one-time "go read a sign" nudge)
         private jokeBubble: Phaser.GameObjects.Image | null = null;
         private jokeShown  = false;
@@ -567,7 +646,7 @@ export function PlatformerGame() {
         private treeMask: { a: Uint8ClampedArray; w: number; h: number; x: number; y: number } | null = null;
 
         private lastInputTime = 0;   // ms timestamp of last input (set to scene start in create)
-        private readonly IDLE_DELAY  = 3000;  // ms before the look-around idle kicks in
+        private readonly IDLE_DELAY  = 3000;  // ms before the panda sits down
         private readonly JOKE_DELAY  = 10000; // ms idle before the dad joke
         private readonly NUDGE_DELAY = 3000;  // ms with no input before the one-time nudge
         private readonly BUBBLE_DY   = 34;    // bubble tail tip: just above the panda's head
@@ -583,11 +662,16 @@ export function PlatformerGame() {
 
         init(data: Record<string, unknown>) {
           this.entryFromLeft  = (data.fromLeft as boolean) !== false;
+          this.firstVisit     = data.fromLeft === undefined;
+          this.birds          = [];
+          this.nextSwallowAt  = 0;
+          this.nextHeronAt    = 0;
+          this.sitState       = "none";
           this.transitioning  = false;
           this.lastInputTime  = 0;
           this.jokeBubble     = null;
           this.jokeShown      = false;
-          this.nudge          = "pending";
+          this.nudge          = SESSION.nudged ? "done" : "pending";
           this.treeMask       = null;
           this.signDefs       = [];
           this.signHints      = [];
@@ -617,22 +701,31 @@ export function PlatformerGame() {
           // Panda frames (raw; normalised into pd-* canvases in create()).
           for (const a of Object.values(PANDA_ANIMS)) {
             for (let i = 0; i < a.frames; i++)
-              img(`pdraw-${a.dir}-${i}`, `${G}/panda/${a.dir}/east_${padN(i)}.png`);
+              img(`pdraw-${a.dir}-${i}`, `${G}/panda/${a.dir}/${a.file ?? "east"}_${padN(i)}.png`);
           }
           // Backgrounds
           img("bg-far",  `${G}/bg/sky-mountains.png`);
           img("bg-mid",  `${G}/bg/mid-forest.png`);
           img("bg-near", `${G}/bg/near-foliage.png`);
+          img("bg-mid-lake", `${G}/bg/mid-lake.png`);
           // Tiles
           img("tile-grass",    `${G}/tiles/grass.png`);
           img("tile-dirt",     `${G}/tiles/dirt-dark.png`);
           img("tile-stone",    `${G}/tiles/stone-cobble.png`);
           img("tile-platform", `${G}/tiles/platform.png`);
           // Props
-          for (const k of ["hero-tree", "sign-about", "sign-projects", "sign-now", "sign-reading",
-            "bamboo", "fern-a", "fern-b", "mushrooms", "rocks", "log", "flowers-a", "flowers-b",
+          for (const k of ["hero-tree", "shrine", "cairn", "reeds", "boat",
+            "sign-arrow-right", "sign-arrow-left", "sign-about", "sign-projects", "sign-now", "sign-reading",
+            "fern-a", "fern-b", "mushrooms", "rocks", "flowers-a", "flowers-b",
             "tall-grass", "stone-lantern", "prayer-flags", "fireflies"])
             img(k, `${G}/props/${k}.png`);
+          for (const k of ["bamboo_a", "bamboo_b"]) img(k, `${G}/props/bamboo/${k}.png`);
+          // Birds: swallow 18x18 (5-frame flap), heron 36x40 (7-frame flap)
+          for (let i = 0; i < 5; i++) img(`swallow-${i}`, `${G}/props/birds/swallow/fly_${padN(i)}.png`);
+          for (let i = 0; i < 7; i++) img(`heron-${i}`, `${G}/props/birds/heron/fly_${padN(i)}.png`);
+          img("swallow-glide", `${G}/props/birds/swallow/glide_000.png`);
+          img("swallow-swoop", `${G}/props/birds/swallow/swoop_000.png`);
+          img("heron-glide",   `${G}/props/birds/heron/glide_000.png`);
           for (let i = 0; i < 9; i++)
             img(`butterfly-${i}`, `${G}/props/butterfly/f_${padN(i)}.png`);
           // Falling petals / leaves from the rhododendron (6-frame tumbles)
@@ -767,6 +860,93 @@ export function PlatformerGame() {
           return this.canvasTexture(key, c);
         }
 
+        // Transparent rows under a texture's lowest opaque pixel (native px), read
+        // from its alpha so every prop sits on the grass line whatever its art.
+        private padCache = new Map<string, number>();
+        private bottomPad(key: string): number {
+          const hit = this.padCache.get(key);
+          if (hit !== undefined) return hit;
+          const src = this.textures.get(key).getSourceImage() as HTMLImageElement | HTMLCanvasElement;
+          const c = document.createElement("canvas");
+          c.width = src.width; c.height = src.height;
+          const ctx = c.getContext("2d", { willReadFrequently: true })!;
+          ctx.drawImage(src, 0, 0);
+          const a = ctx.getImageData(0, 0, c.width, c.height).data;
+          let pad = 0;
+          outer: for (let y = c.height - 1; y >= 0; y--) {
+            for (let x = 0; x < c.width; x++) if (a[(y * c.width + x) * 4 + 3] > 0) break outer;
+            pad++;
+          }
+          this.padCache.set(key, pad);
+          return pad;
+        }
+
+        // Signpost pointing to the other room: the blank arrow board, grown (see
+        // ARROW_SPECS) to carry a two-line label. Returns the texture (at text
+        // resolution), its size, post column, transparent rows under it and the
+        // label box, in art px.
+        private arrowSignTexture(label: string, dir: "left" | "right") {
+          const key = `arrow-sign-${dir}`;
+          const sp = ARROW_SPECS[dir];
+          const t = rasterPixelText(PIXEL_FONT, label, { align: "center" });
+          const src = this.textures.get(`sign-arrow-${dir}`).getSourceImage() as HTMLImageElement;
+          const W0 = src.width, H0 = src.height;
+          // 1. Taller: repeat the middle plank's rows in the board columns and
+          // the tip row in the arrowhead columns; everything below moves down.
+          const K = sp.plankRows[1] - sp.plankRows[0] + 1;
+          const tall = document.createElement("canvas");
+          tall.width = W0; tall.height = H0 + K;
+          const tc = tall.getContext("2d")!;
+          tc.imageSmoothingEnabled = false;
+          for (let x = 0; x < W0; x++) {
+            const tip = x >= sp.tipCols[0] && x < sp.tipCols[1];
+            const cut = tip ? sp.tipRow + 1 : sp.plankRows[1] + 1;   // first row that moves down
+            tc.drawImage(src, x, 0, 1, cut, x, 0, 1, cut);
+            tc.drawImage(src, x, cut, 1, H0 - cut, x, cut + K, 1, H0 - cut);
+            for (let k = 0; k < K; k++) {
+              const from = tip ? sp.tipRow : sp.plankRows[0] + k;
+              tc.drawImage(src, x, from, 1, 1, x, cut + k, 1, 1);
+            }
+          }
+          // Bolts would sit under the label: plank over them from a clean column.
+          const [b0, b1, bsrc] = sp.bolts;
+          for (let x = b0; x < b1; x++)
+            tc.drawImage(tall, bsrc + (x - b0), sp.band[0] + 1, 1, sp.band[1] + K - sp.band[0] - 1,
+              x, sp.band[0] + 1, 1, sp.band[1] + K - sp.band[0] - 1);
+          // 2. Wider: tile clean plank columns into the board at insertAt.
+          const H = H0 + K;
+          const faceW = sp.face[1] - sp.face[0];
+          const n = Math.max(0, Math.ceil(t.w) + 8 - faceW);
+          const art = document.createElement("canvas");
+          art.width = W0 + n; art.height = H;
+          const ac = art.getContext("2d")!;
+          ac.imageSmoothingEnabled = false;
+          const at = sp.insertAt;
+          ac.drawImage(tall, 0, 0, at, H, 0, 0, at, H);
+          ac.drawImage(tall, at, 0, W0 - at, H, at + n, 0, W0 - at, H);
+          const [c0, c1] = sp.chunk, r0 = sp.band[0], bh = sp.band[1] + K - r0 + 1;
+          for (let j = 0; j < n; j++)
+            ac.drawImage(tall, c0 + (j % (c1 - c0)), r0, 1, bh, at + j, r0, 1, bh);
+          const w = art.width, h = art.height;
+          // Post: the middle of the post columns (moves with the insert on the left board).
+          const post = dir === "right" ? 23 : 25 + n;
+          const pad = (() => {
+            const d = ac.getImageData(0, 0, w, h).data;
+            for (let y = h - 1; y >= 0; y--) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 0) return h - 1 - y;
+            return 0;
+          })();
+          // Label centred on the clear face; two lines fill the grown board.
+          const fl = sp.face[0], fr = sp.face[1] + n;
+          const lx = (fl + fr) / 2;
+          const midRow = (sp.band[0] + sp.band[1] + K) / 2;       // board centre row
+          const ly = midRow - TEXT_LINE / 2 - 0.5;                 // first line's cap centre
+          const hi = upscaleArt(art);
+          const tx = Math.round((lx - t.w / 2) * TR), ty = Math.round((ly - t.capMid) * TR);
+          hi.getContext("2d")!.drawImage(t.canvas, tx, ty);
+          this.canvasTexture(key, hi);
+          return { key, w, h, post, pad, label: [tx / TR, ty / TR, tx / TR + t.w, ty / TR + t.h] as const };
+        }
+
         // Scroll-factor-0 objects are still scaled by the camera zoom about the
         // viewport centre; convert a screen position into their coordinates.
         private hudPos(sx: number, sy: number): [number, number] {
@@ -826,6 +1006,9 @@ export function PlatformerGame() {
                 D_COVER = 6, D_SIGN = 7, D_PLATFORM = 12, D_PLAYER = 13,
                 D_GROUND = 14, D_SOCIAL = 15, D_HINT = 25, D_UI = 30;
           // Butterflies fly at D_SIGN - 0.5: in front of the grass cover, behind the signs.
+          // Birds fly at D_BIRD: over the backgrounds, behind the tree, signs and planks.
+          const D_BIRD = D_NEAR + 0.5;
+          const c = Math.round(width / 2);               // the room's centrepiece
 
           // ── Parallax backgrounds ──────────────────────────────────────────────
           // Integer-scaled, tiled with alternating mirrored copies so seams match.
@@ -854,7 +1037,9 @@ export function PlatformerGame() {
           const kFar = Math.max(kSky, Math.ceil((viewW + 0.1 * Math.max(0, width - viewW)) / 384));
           const kMid = Math.max(1, Math.floor(groundY / 300));
           addLayer("bg-far",  kFar, 0.1, 0, 0, D_FAR, "crop");
-          addLayer("bg-mid",  kMid, 0.3, groundY + 2 * kMid, 1, D_MID);
+          // Each room has its own mid layer: forest for the grove, the lake for the lakeshore.
+          const lake = this.roomIndex === 1;
+          addLayer(lake ? "bg-mid-lake" : "bg-mid", kMid, 0.3, groundY + 2 * kMid, 1, D_MID);
           addLayer("bg-near", S,    0.6, groundY + 4, 1, D_NEAR);
 
           // ── Ground: grass row → dirt row → stone, one integer scale ───────────
@@ -868,62 +1053,91 @@ export function PlatformerGame() {
               .setOrigin(0, 0).setTileScale(S, S).setDepth(D_GROUND);
 
           // Place a prop with its lowest opaque row `sink` native px under the grass line.
-          const onGround = (key: string, x: number, depth: number, sink = 2, flipX = false) => {
-            const img = this.add.image(Math.round(x), groundY + ((BOTTOM_PAD[key] ?? 0) + sink) * S, key)
+          const onGround = (key: string, x: number, depth: number, sink = 2, flipX = false) =>
+            this.add.image(Math.round(x), groundY + (this.bottomPad(key) + sink) * S, key)
               .setOrigin(0.5, 1).setScale(S).setDepth(depth).setFlipX(flipX);
-            return img;
-          };
-
-          // ── Hero tree (rhododendron) — central, platforms sit in its branches ──
-          const tree = onGround("hero-tree", width * 0.5, D_TREE, 4);
-
-          // ── Bamboo groves + prayer flags ──────────────────────────────────────
-          // bamboo.png has 2 stray light rows top and bottom; use a cropped frame.
-          const bambooTex = this.textures.get("bamboo");
-          if (!bambooTex.has("clean")) bambooTex.add("clean", 0, 0, 8, 80, 112);
-          const bamboo = (x: number, flip: boolean, depth = D_BGPROP) => {
-            const b = this.add.image(Math.round(x), groundY + 2 * S, "bamboo", "clean")
-              .setOrigin(0.5, 1).setScale(S).setDepth(depth).setFlipX(flip);
+          // Bamboo clump (80x176, full height with its leafy top), swaying.
+          const bamboo = (x: number, variant: "a" | "b", flip: boolean, depth = D_BGPROP) => {
+            const b = onGround(`bamboo_${variant}`, x, depth, 2, flip);
             this.tweens.add({
-              targets: b, angle: flip ? -1.2 : 1.2,
+              targets: b, angle: flip ? -1 : 1,
               duration: 2600 + Math.random() * 1200, ease: "Sine.easeInOut",
               yoyo: true, repeat: -1, delay: Math.random() * 900,
             });
             return b;
           };
-          const flagsX = Math.round(Math.max(48, width * 0.035)) + 101;
-          bamboo(flagsX - 101, false);
-          bamboo(flagsX + 105, true);
-          this.add.image(flagsX, groundY - 200, "prayer-flags")
-            .setOrigin(0.5, 0).setScale(S).setDepth(D_BGPROP + 0.1);
-          bamboo(width - 56, true);
+          const lanterns: Phaser.GameObjects.Image[] = [];
+          const cover: Array<[string, number, boolean]> = [];
+          let ffSpots: Array<[number, number]> = [];
+          let tree: Phaser.GameObjects.Image | null = null;
+          // Shrine plank tiers (lakeshore), added with the other platforms.
+          const tierPlanks: PlatformDef[] = [];
 
-          // ── Stone lantern (one; the signs carry their own lanterns) ───────────
-          const lanterns = [onGround("stone-lantern", width * 0.325, D_BGPROP)];
-
-          // ── Ground cover (sparse, kept clear of the signs and planks) ─────────
-          const cover: Array<[string, number, boolean]> = [
-            ["fern-a",     flagsX - 150,  false],
-            ["rocks",      flagsX + 10,   false],
-            ["flowers-a",  flagsX - 62,   false],
-            ["tall-grass", width * 0.29,  false],
-            ["flowers-b",  width * 0.338, true],
-            ["tall-grass", width * 0.662, true],
-            ["log",        width * 0.895, false],
-            ["flowers-a",  width * 0.858, true],
-            ["fern-b",     width * 0.685, true],
-          ];
-          onGround("mushrooms", width - 46, D_BGPROP + 0.2, 2, true);
+          if (!lake) {
+            // ── Grove: hero tree (rhododendron) in the middle, planks in its branches
+            tree = onGround("hero-tree", c, D_TREE, 4);
+            // Bamboo grove with prayer flags strung between two clumps (left
+            // edge), and one clump behind the exit post (right edge).
+            const flagsX = Math.round(Math.max(48, width * 0.035)) + 101;
+            bamboo(flagsX - 101, "a", false);
+            bamboo(flagsX + 105, "b", true);
+            this.add.image(flagsX, groundY - 236, "prayer-flags")
+              .setOrigin(0.5, 0).setScale(S).setDepth(D_BGPROP + 0.1);
+            bamboo(width - 44, "a", true);
+            lanterns.push(onGround("stone-lantern", c + 430, D_BGPROP));
+            cover.push(
+              ["fern-a",     flagsX - 150, false],
+              ["rocks",      flagsX + 10,  false],
+              ["flowers-a",  flagsX - 62,  false],
+              ["tall-grass", c - 232,      false],
+              ["flowers-b",  c - 214,      true],
+              ["tall-grass", c + 236,      true],
+              ["flowers-a",  c + 400,      true],
+            );
+            onGround("mushrooms", c - 470, D_BGPROP + 0.2, 2, true);
+            ffSpots = [
+              [flagsX, groundY - 120], [c - 60, groundY - 60],
+              [c + 150, groundY - 300], [c + 420, groundY - 140],
+            ];
+          } else {
+            // ── Lakeshore: a pavilion by the water; planks ride its roof tiers
+            const shrine = onGround("shrine", c, D_TREE, 2);
+            const sh = this.textures.get("shrine").getSourceImage() as HTMLImageElement;
+            for (const tier of SHRINE_TIERS) {
+              const surfaceY = shrine.y - (sh.height - tier.row) * S;
+              tierPlanks.push({ x: [0, c], top: groundY - surfaceY,
+                w: Math.round(sh.width * tier.wFrac) * S, bare: tier.bare });
+            }
+            onGround("cairn", c - 242, D_BGPROP);
+            onGround("boat", width - 74, D_BGPROP + 0.2);
+            bamboo(width - 26, "b", true);
+            cover.push(
+              ["reeds",      c - 176,       false],
+              ["reeds",      c + 172,       true],
+              ["reeds",      width - 156,   false],
+              ["flowers-a",  c + 236,       false],
+            );
+            ffSpots = [
+              [c - 150, groundY - 170], [c + 160, groundY - 120],
+              [c - 300, groundY - 150], [width - 140, groundY - 90],
+            ];
+          }
+          // Wider worlds open gaps at the edges: fill them with plants.
+          const fill = (a: number, b: number, keys: string[]) => {
+            const n = Math.floor((b - a) / 150);
+            for (let i = 0; i < n; i++)
+              cover.push([keys[i % keys.length], a + (b - a) * (i + 0.5) / n, i % 2 === 1]);
+          };
+          if (!lake) {
+            fill(Math.round(Math.max(48, width * 0.035)) + 300, c - 440, ["fern-b", "tall-grass"]);
+            fill(c + 470, width - 190, ["fern-a", "tall-grass", "flowers-b"]);
+          } else {
+            fill(190, c - 450, ["fern-a", "flowers-a"]);
+            fill(c + 480, width - 170, ["fern-b", "tall-grass"]);
+          }
           for (const [key, x, flip] of cover) onGround(key, x, D_COVER, 2, flip);
 
-          // (No drifting mist wisps: translucent sprites over the 4px sky read
-          // as smudges; the mid-forest layer already carries the valley haze.)
-
-          // ── Fireflies (pulsing) near the groves ────────────────────────────────
-          const ffSpots: Array<[number, number]> = [
-            [flagsX, groundY - 120], [width * 0.5 - 60, groundY - 60],
-            [width * 0.66, groundY - 170], [width - 120, groundY - 90],
-          ];
+          // ── Fireflies (pulsing) ────────────────────────────────────────────────
           for (const [fx, fy] of ffSpots) {
             const ff = this.add.image(Math.round(fx), Math.round(fy), "fireflies")
               .setScale(S).setAlpha(0.2).setDepth(D_COVER);
@@ -941,7 +1155,8 @@ export function PlatformerGame() {
             this.tweens.add({ targets: l, alpha: 0.9, duration: 900, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
 
           // ── Instructions (pinned to camera) ───────────────────────────────────
-          if (this.roomIndex === 0) {
+          // Desktop: always shown. Touch: until the first move of the session.
+          if (!touchLike || !SESSION.touchHudFaded) {
             if (touchLike) {
               // Kept clear of the pause button (top-right, ~56px); fades after
               // the first move.
@@ -969,9 +1184,9 @@ export function PlatformerGame() {
           // ── Floating platforms (mossy planks, one-way) ─────────────────────────
           this.platforms = this.physics.add.staticGroup();
           const PLAT_H = 28; // physics body height (unchanged feel)
-          for (const def of theme.platforms) {
-            const px = Math.round(def.xFrac * width);
-            const py = groundY - def.yAbove;
+          for (const def of [...theme.platforms, ...tierPlanks]) {
+            const px = atX(def.x, width);
+            const py = groundY - def.top + PLAT_H / 2;
             // Invisible physics body
             const body = this.add.rectangle(px, py, def.w, PLAT_H, 0x000000, 0);
             this.physics.add.existing(body, true);
@@ -982,6 +1197,7 @@ export function PlatformerGame() {
             platBody.checkCollision.right = false;
             platBody.checkCollision.down  = false;
             // Plank: its walking surface (native row 1) sits on the body top.
+            if (def.bare) continue;
             const tex = this.plankTexture(Math.round(def.w / S));
             this.add.image(px, py - PLAT_H / 2 - S, tex)
               .setOrigin(0.5, 0).setScale(S).setDepth(D_PLATFORM);
@@ -995,7 +1211,7 @@ export function PlatformerGame() {
           const keycap = this.keycapTexture(touchLike ? "READ" : "ENTER");
           const unread = this.unreadTexture();
           for (const sd of theme.signs) {
-            const sx = Math.round(sd.xFrac * width / S) * S;
+            const sx = Math.round(atX(sd.x, width) / S) * S;
             const name = SIGN_NAMES[sd.modalId] ?? "";
             this.signDefs.push({ x: sx, modalId: sd.modalId, name });
             const spec = SIGN_SPECS[sd.modalId];
@@ -1038,6 +1254,37 @@ export function PlatformerGame() {
             this.signHints.push(hint);
             this.signHintShown.push(false);
           }
+          // ── Exit signpost to the other room, at this room's open edge ─────────
+          {
+            const ex = theme.exit;
+            const a = this.arrowSignTexture(ex.label, ex.side);
+            // Visible board 6 art px in from the world edge.
+            const visL = (() => {
+              const src = this.textures.get(a.key).getSourceImage() as HTMLCanvasElement;
+              const ctx = src.getContext("2d", { willReadFrequently: true })!;
+              const d = ctx.getImageData(0, 0, src.width, src.height).data;
+              let l = src.width, r = 0;
+              for (let y = 0; y < src.height; y++) for (let x = 0; x < src.width; x++)
+                if (d[(y * src.width + x) * 4 + 3] > 0) { if (x < l) l = x; if (x > r) r = x; }
+              return [l / TR, (r + 1) / TR];
+            })();
+            const left = ex.side === "right"
+              ? width - 6 * S - visL[1] * S
+              : 6 * S - visL[0] * S;
+            const top = groundY + (a.pad + 2) * S - a.h * S;
+            this.add.image(left, top, a.key).setOrigin(0, 0).setScale(S / TR).setDepth(D_SIGN);
+            this.signRects.push([left + a.label[0] * S - 3 * S, top + a.label[1] * S - 20 * S,
+              left + a.label[2] * S + 3 * S, top + a.label[3] * S + 2 * S]);
+            // "!" while any sign over there is still unread.
+            const others = THEMES[ex.to].signs.map(sd => sd.modalId);
+            if (others.some(id => !READ_SIGNS.has(id))) {
+              const mx = left + ((a.label[0] + a.label[2]) / 2) * S;
+              const mark = this.add.image(Math.round(mx / S) * S, top + a.label[1] * S - 3 * S, unread)
+                .setOrigin(0.5, 1).setScale(S).setDepth(D_HINT);
+              this.tweens.add({ targets: mark, y: mark.y - 2 * S, duration: 650, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+            }
+          }
+
           const onModal = (e: Event) => {
             const id = (e as CustomEvent<{ modalId: string }>).detail?.modalId;
             if (!id) return;
@@ -1095,6 +1342,11 @@ export function PlatformerGame() {
               cueTex(`edge-l-${d.modalId}`, `< ${d.name}`);
               cueTex(`edge-r-${d.modalId}`, `${d.name} >`);
             }
+            // The other room's signs, past this room's exit edge.
+            const ex = theme.exit;
+            const there = THEMES[ex.to].signs.map(sd => SIGN_NAMES[sd.modalId]).join(" · ");
+            cueTex(ex.side === "right" ? "edge-r-room" : "edge-l-room",
+              ex.side === "right" ? `${there} >` : `< ${there}`);
             const cues = [this.edgeCues.left, this.edgeCues.right];
             if (this.socialLinks.length) {
               this.socialCues.left  = mk("<", "soc-cue-left", 0);
@@ -1122,19 +1374,54 @@ export function PlatformerGame() {
             this.butterflies.push({ spr, vx: (b ? -1 : 1) * (22 + b * 6), baseY, phase: b * 2 });
           }
 
+          // ── Sky life (birds) ──────────────────────────────────────────────────
+          if (!this.anims.exists("Swallow")) {
+            this.anims.create({ key: "Swallow", frameRate: 12, repeat: -1,
+              frames: Array.from({ length: 5 }, (_, i) => ({ key: `swallow-${i}` })) });
+            this.anims.create({ key: "Heron", frameRate: 9, repeat: -1,
+              frames: Array.from({ length: 7 }, (_, i) => ({ key: `heron-${i}` })) });
+          }
+          this.birdDepth = D_BIRD;
+          {
+            // Bird centres stay in the top third of the sky, below the HUD line
+            // (a heron is 80px tall at S, a swallow 36px; bob and swoop add ~20).
+            const hudBottom = this.hud ? 10 / this.zoom + this.hud.displayHeight : 0;
+            const y0 = Math.round(hudBottom + 48);
+            this.skyBand = [y0, Math.max(y0 + 30, Math.round(groundY / 3))];
+          }
+          if (process.env.NODE_ENV !== "production") {
+            // Dev only: lets the screenshot script summon birds on cue.
+            const w = window as unknown as {
+              __spawnBird?: (k: "swallow" | "heron") => void; __room?: string;
+              __panda?: (x?: number, top?: number) => { x: number; top: number; onGround: boolean };
+            };
+            w.__spawnBird = (k) => this.spawnBirds(k);
+            w.__room = theme.name;
+            // Dev only: put the panda's feet at (x, `top` px above the grass) and/or read where it is.
+            w.__panda = (x, top) => {
+              const b = this.player.body as Phaser.Physics.Arcade.Body;
+              if (x !== undefined && top !== undefined) {
+                this.player.setPosition(x, groundY - top - 13 * S);
+                b.reset(this.player.x, this.player.y);
+              }
+              return { x: Math.round(this.player.x), top: Math.round(groundY - b.bottom), onGround: b.blocked.down };
+            };
+            this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => { delete w.__spawnBird; });
+          }
+
           // ── Falling petals (behind the signs, planks and panda) ───────────────
           // Spawn points: opaque pixels of the canopy (above the trunk), every 4th.
-          {
+          if (tree) {
             const src = this.textures.get("hero-tree").getSourceImage() as HTMLImageElement;
-            const c = document.createElement("canvas");
-            c.width = src.width; c.height = src.height;
-            const ctx = c.getContext("2d", { willReadFrequently: true })!;
+            const cv = document.createElement("canvas");
+            cv.width = src.width; cv.height = src.height;
+            const ctx = cv.getContext("2d", { willReadFrequently: true })!;
             ctx.drawImage(src, 0, 0);
-            const a = ctx.getImageData(0, 0, c.width, c.height).data;
+            const a = ctx.getImageData(0, 0, cv.width, cv.height).data;
             const tl = tree.getTopLeft();
-            this.treeMask = { a, w: c.width, h: c.height, x: tl.x, y: tl.y };
-            for (let y = 24; y < 172; y += 4) for (let x = 0; x < c.width; x += 4)
-              if (a[(y * c.width + x) * 4 + 3] > 0)
+            this.treeMask = { a, w: cv.width, h: cv.height, x: tl.x, y: tl.y };
+            for (let y = 24; y < 172; y += 4) for (let x = 0; x < cv.width; x += 4)
+              if (a[(y * cv.width + x) * 4 + 3] > 0)
                 this.petalSpawns.push([tl.x + x * S, tl.y + y * S]);
           }
           for (const kind of ["pink", "leaf"]) {
@@ -1162,12 +1449,12 @@ export function PlatformerGame() {
           }
 
           // ── Player (in front of the planks, behind the ground) ─────────────────
-          const startX = theme.spawnXFrac !== undefined
-            ? Math.round(theme.spawnXFrac * width)
-            : (this.entryFromLeft ? 80 : width - 80);
-          // Body bottom = sprite centre + 13 native rows (26px); the old sprite's
-          // was +6px, so shift to keep the same spawn height.
-          const startY = groundY - (theme.spawnYAbove ?? 32) + 6 - 13 * S;
+          // First visit: the room's spawn (the grove's is in the tree). Walking
+          // in from another room: on the ground at the edge it came through.
+          const spawn = this.firstVisit ? theme.spawn : undefined;
+          const startX = spawn ? atX(spawn.x, width) : (this.entryFromLeft ? 60 : width - 60);
+          // Body bottom = sprite centre + 13 native rows (26px).
+          const startY = groundY - (spawn ? spawn.top + 4 : 0) - 13 * S;
           this.player = this.physics.add.sprite(startX, startY, "pd-Idle-0")
             .setScale(S).setDepth(D_PLAYER);
           // Body in frame px (scaled by S): ~34x42 on screen, bottom on the feet row.
@@ -1247,6 +1534,7 @@ export function PlatformerGame() {
           if (this.hud) {
             if (this.hudFadesOnMove && !this.hudFaded && (left || right)) {
               this.hudFaded = true;
+              SESSION.touchHudFaded = true;
               this.tweens.add({ targets: this.hud, alpha: 0, duration: 600, delay: 1200 });
             }
             this.hud.setVisible(!uiOpen);
@@ -1260,11 +1548,13 @@ export function PlatformerGame() {
             this.lastInputTime = time;
             this.hideJoke();
             this.nudge = "done";
+            this.sitState = "none";               // stand straight back up
           }
           const idleMs = time - this.lastInputTime;
           // One-time nudge: no input yet ~3s after the scene starts.
           if (this.nudge === "pending" && !uiOpen && onGround && idleMs >= this.NUDGE_DELAY && !this.jokeShown) {
             this.nudge = "showing";
+            SESSION.nudged = true;
             this.showBubble(this.touchLike
               ? "Psst! Walk to a sign and tap READ"
               : "Psst! Walk to a sign and press ENTER");
@@ -1293,14 +1583,21 @@ export function PlatformerGame() {
           } else if (time < this.landUntil) {
             // keep playing Land
           } else if (idleMs >= this.IDLE_DELAY) {
-            // 3s+ idle — look around
-            this.player.play("LookAround", true);
+            // 3s+ idle — turn to the camera and sit down, then stay sitting.
+            if (this.sitState === "none") {
+              this.sitState = "down";
+              this.player.play("SitDown");
+              this.player.once(Phaser.Animations.Events.ANIMATION_COMPLETE_KEY + "SitDown", () => {
+                if (this.sitState === "down") { this.sitState = "sit"; this.player.play("Sit"); }
+              });
+            }
             if (idleMs >= this.JOKE_DELAY && !uiOpen && (!this.jokeShown || this.nudge === "showing")) {
               // The jokes take over from an unanswered nudge.
               if (this.nudge === "showing") { this.hideJoke(); this.nudge = "done"; }
               this.showJoke();
             }
           } else {
+            this.sitState = "none";
             this.player.play("Idle", true);
           }
 
@@ -1317,6 +1614,7 @@ export function PlatformerGame() {
             if (b.vx > 0 && b.spr.x > width + 40) b.spr.x = -40;
             if (b.vx < 0 && b.spr.x < -40)        b.spr.x = width + 40;
           }
+          this.updateBirds(time, dt);
           for (const p of this.petals) {
             if (p.wait > 0) {
               p.wait -= dt;
@@ -1396,8 +1694,14 @@ export function PlatformerGame() {
             place(cues.right, ri, "r");
           };
           // Signs: on the dark soil just under the grass line.
-          updateCues(this.edgeCues, this.signDefs.map(d => d.x), i => this.signDefs[i].modalId,
-            this.groundY + 16 * S);
+          // The other room counts as one more item just past the exit edge.
+          {
+            const items = this.signDefs.map(d => ({ x: d.x, key: d.modalId }));
+            const exitRight = THEMES[this.roomIndex].exit.side === "right";
+            const past = { x: exitRight ? width + 80 : -80, key: "room" };
+            if (exitRight) items.push(past); else items.unshift(past);
+            updateCues(this.edgeCues, items.map(d => d.x), i => items[i].key, this.groundY + 16 * S);
+          }
           // Social tiles: level with the frames on the stone row.
           updateCues(this.socialCues, this.socialLinks.map(l => l.x), i => `soc-${this.socialLinks[i].label}`,
             this.socialCueY, 19 * S);                          // frame half-width, less a sliver
@@ -1432,6 +1736,76 @@ export function PlatformerGame() {
             this.player.x = Math.max(this.player.x, half + 2);
           if (this.roomIndex === ROOMS.length - 1)
             this.player.x = Math.min(this.player.x, width - half - 2);
+        }
+
+        // ── Sky life ─────────────────────────────────────────────────────────────
+        // A swallow (or two or three in a loose group) or a heron crosses the
+        // top of the sky, from just outside the view, in either direction.
+        private spawnBirds(kind: "swallow" | "heron"): void {
+          const view = this.cameras.main.worldView;
+          const dir = Math.random() < 0.5 ? 1 : -1;
+          const [y0, y1] = this.skyBand;
+          const n = kind === "heron" ? 1 : 1 + Math.floor(Math.random() * 3);
+          const lead = y0 + Math.random() * Math.max(0, y1 - y0);
+          const speed = kind === "heron" ? 58 + Math.random() * 12 : 130 + Math.random() * 50;
+          for (let i = 0; i < n; i++) {
+            const half = kind === "heron" ? 40 : 20;
+            const x = dir > 0 ? view.x - half - i * (34 + Math.random() * 30) : view.right + half + i * (34 + Math.random() * 30);
+            const baseY = Math.max(y0, Math.min(y1, lead + (i ? (Math.random() * 36 - 18) : 0)));
+            const spr = this.add.sprite(Math.round(x), Math.round(baseY), `${kind}-0`)
+              .setScale(S).setDepth(this.birdDepth).setFlipX(dir < 0)
+              .play({ key: kind === "heron" ? "Heron" : "Swallow", startFrame: Math.floor(Math.random() * 4) });
+            this.birds.push({
+              spr, kind, x, vx: dir * speed * (1 + (i ? Math.random() * 0.06 : 0)), baseY,
+              amp: kind === "heron" ? 4 : 5 + Math.random() * 4, freq: kind === "heron" ? 0.7 : 1.4 + Math.random() * 0.8,
+              phase: Math.random() * 6, mode: "flap", modeLeft: 0.6 + Math.random() * 0.8, dip: 0,
+            });
+          }
+        }
+
+        private birdDepth = 3.5;
+
+        private updateBirds(time: number, dt: number): void {
+          if (this.nextSwallowAt === 0) {
+            this.nextSwallowAt = time + 2500 + Math.random() * 2500;
+            this.nextHeronAt   = time + 25000 + Math.random() * 20000;
+          }
+          if (time >= this.nextSwallowAt) {
+            this.nextSwallowAt = time + 9000 + Math.random() * 9000;
+            if (this.birds.length < 6) this.spawnBirds("swallow");
+          }
+          if (time >= this.nextHeronAt) {
+            this.nextHeronAt = time + 40000 + Math.random() * 30000;
+            if (!this.birds.some(b => b.kind === "heron")) this.spawnBirds("heron");
+          }
+          const view = this.cameras.main.worldView;
+          const t = time / 1000;
+          for (let i = this.birds.length - 1; i >= 0; i--) {
+            const b = this.birds[i];
+            b.x += b.vx * dt;
+            b.spr.x = Math.round(b.x);
+            // Flap a while, then glide (swallows sometimes dip in a short swoop).
+            b.modeLeft -= dt;
+            if (b.modeLeft <= 0) {
+              const heron = b.kind === "heron";
+              if (b.mode === "flap") {
+                b.mode = !heron && Math.random() < 0.3 ? "swoop" : "glide";
+                b.modeLeft = heron ? 1.2 + Math.random() * 1.2 : b.mode === "swoop" ? 0.55 : 0.4 + Math.random() * 0.6;
+                b.spr.anims.stop();
+                b.spr.setTexture(`${b.kind}-${b.mode === "swoop" ? "swoop" : "glide"}`);
+              } else {
+                b.mode = "flap";
+                b.modeLeft = heron ? 2 + Math.random() * 2 : 0.7 + Math.random() * 1;
+                b.spr.play(heron ? "Heron" : "Swallow");
+              }
+            }
+            // Swoop: a quick dip and back up over its duration.
+            const dipTarget = b.mode === "swoop" ? Math.sin(Math.PI * (1 - b.modeLeft / 0.55)) * 16 : 0;
+            b.dip += (dipTarget - b.dip) * Math.min(1, dt * 10);
+            b.spr.y = Math.round(b.baseY + Math.sin(t * b.freq * Math.PI * 2 * 0.5 + b.phase) * b.amp + b.dip);
+            const gone = b.vx > 0 ? b.x > view.right + 120 : b.x < view.x - 120;
+            if (gone) { b.spr.destroy(); this.birds.splice(i, 1); }
+          }
         }
 
         // Restart a petal at a random canopy pixel, fading in.
@@ -1580,7 +1954,7 @@ export function PlatformerGame() {
       }
 
       // ── Room scene ────────────────────────────────────────────────────────────
-      class LandingScene extends RoomScene { constructor() { super({ key: "landing" }, 0); } }
+      const roomScenes = ROOMS.map((r, i) => new RoomScene({ key: r.key }, i));
 
       const game = new Phaser.Game({
         type: Phaser.AUTO,
@@ -1596,7 +1970,7 @@ export function PlatformerGame() {
           default: "arcade",
           arcade: { gravity: { x: 0, y: 2000 }, debug: false },
         },
-        scene: [LandingScene],
+        scene: roomScenes,
       });
 
       gameRef.current = game;
