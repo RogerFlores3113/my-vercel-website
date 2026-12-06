@@ -290,7 +290,10 @@ export function EscMenu({ onClose }: { onClose: () => void }) {
         <button onClick={onClose} aria-label="Close menu" className="px-key px-key--icon gm-close">
           <PixelX />
         </button>
-        <p id="gm-menu-title" className="gm-menu-title">Paused</p>
+        {/* Same hanging title plank as the sign modals (2x). */}
+        <div className="gm-banner gm-banner--menu">
+          <h2 id="gm-menu-title" className="gm-title">Paused</h2>
+        </div>
         <div className="gm-menu-items">
           {/* "Continue" closes the menu; the CV link is labelled "Résumé (PDF)" so
               the two never read as the same word. */}
@@ -367,7 +370,7 @@ export function Modal({ modalId, onClose, isTouch }: { modalId: string; onClose:
         </div>
         <div className="gm-footer">
           {isTouch
-            ? <span>tap outside or ✕ to close</span>
+            ? <span>tap ✕ to close</span>
             : (
               <span className="gm-hint">
                 <span className="px-keycap" aria-hidden="true">ESC</span>
@@ -390,6 +393,39 @@ function PixelArrow({ dir }: { dir: "left" | "right" }) {
     <svg width="16" height="28" viewBox="0 0 4 7" aria-hidden="true" shapeRendering="crispEdges"
       style={dir === "left" ? { transform: "scaleX(-1)" } : undefined}>
       <path d="M0 0h1v1h1v1h1v1h1v1h-1v1h-1v1h-1v1h-1z" fill="currentColor" />
+    </svg>
+  );
+}
+
+// Touch-button labels drawn as pixel bitmaps (4-5 x 6 grid, 1 col gap) at 2x,
+// so each glyph pixel is exactly one 2px art pixel of the stone button art. A
+// web font at any size gets anti-aliased on a finer grid than the art.
+const PIXEL_GLYPHS: Record<string, string[]> = {
+  R: ["###.", "#..#", "#..#", "###.", "#.#.", "#..#"],
+  E: ["####", "#...", "###.", "#...", "#...", "####"],
+  A: [".##.", "#..#", "#..#", "####", "#..#", "#..#"],
+  D: ["###.", "#..#", "#..#", "#..#", "#..#", "###."],
+  J: ["...#", "...#", "...#", "...#", "#..#", ".##."],
+  U: ["#..#", "#..#", "#..#", "#..#", "#..#", ".##."],
+  M: ["#...#", "##.##", "#.#.#", "#...#", "#...#", "#...#"],
+  P: ["###.", "#..#", "#..#", "###.", "#...", "#..."],
+};
+
+function PixelLabel({ text }: { text: string }) {
+  let d = "";
+  let x = 0;
+  for (const ch of text) {
+    const rows = PIXEL_GLYPHS[ch];
+    if (!rows) continue;
+    rows.forEach((row, y) => {
+      for (let i = 0; i < row.length; i++) if (row[i] === "#") d += `M${x + i} ${y}h1v1h-1z`;
+    });
+    x += rows[0].length + 1;
+  }
+  const w = Math.max(x - 1, 1);
+  return (
+    <svg width={w * 2} height={12} viewBox={`0 0 ${w} 6`} aria-hidden="true" shapeRendering="crispEdges">
+      <path d={d} fill="currentColor" />
     </svg>
   );
 }
@@ -423,8 +459,8 @@ export function TouchControls({
       </div>
       {/* Right cluster: action (read sign / open link) + jump */}
       <div className="gm-touch gm-touch--right">
-        <button aria-label="Read sign or open link" className="px-touch" {...oneShot("actionQueued")}>READ</button>
-        <button aria-label="Jump" className="px-touch px-touch--jump" {...oneShot("jumpQueued")}>JUMP</button>
+        <button aria-label="Read sign or open link" className="px-touch" {...oneShot("actionQueued")}><PixelLabel text="READ" /></button>
+        <button aria-label="Jump" className="px-touch px-touch--jump" {...oneShot("jumpQueued")}><PixelLabel text="JUMP" /></button>
       </div>
     </>
   );

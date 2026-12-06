@@ -201,6 +201,25 @@ function rasterPixelText(font: string, text: string, o: PixelTextOpts = {}): Pix
   return { canvas: out, w: ow, h: oh, capMid: extra + 1 + TEXT_ASC - 3.5 };
 }
 
+// Text on a dark translucent plate with cut corners (HUD, edge cues), so it
+// reads over pale sky or busy dirt. Drawn at font scale, hence pixel-crisp.
+type Plate = { padX?: number; padY?: number; alpha?: number };
+function platePixelText(t: PixelText, p: Plate = {}): PixelText {
+  const px = p.padX ?? 3, py = p.padY ?? 1, a = p.alpha ?? 0.62;
+  const w = t.w + 2 * px, h = t.h + 2 * py;
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d")!;
+  // Rim one step darker than the fill; corners cut by one pixel.
+  ctx.fillStyle = `rgba(20, 14, 10, ${Math.min(1, a + 0.2)})`;
+  ctx.fillRect(1, 0, w - 2, 1); ctx.fillRect(1, h - 1, w - 2, 1);
+  ctx.fillRect(0, 1, 1, h - 2); ctx.fillRect(w - 1, 1, 1, h - 2);
+  ctx.fillStyle = `rgba(20, 14, 10, ${a})`;
+  ctx.fillRect(1, 1, w - 2, h - 2);
+  ctx.drawImage(t.canvas, px, py);
+  return { canvas: c, w, h, capMid: t.capMid + py };
+}
+
 // ─── Sign boards, widened so a legible label fits with room to spare ──────────
 // The 64x80 sign art has ~30px of clear board, too little for a 7px-cap label.
 // Each board is lengthened by tiling a clean strip of its own planks into it
@@ -221,14 +240,16 @@ type SignSpec = {
   pad: number;                                // transparent rows under the grass tuft
 };
 const SIGN_SPECS: Record<string, SignSpec> = {
-  landing:  { key: "sign-about",    n: 22, insertLeft: false, split: 46, chunk: [47, 50], band: [10, 41],
-              move: [46, 0, 64, 55], slope: 0,      post: 32, label: [49, 28], top: 15, pad: 7 },
+  landing:  { key: "sign-about",    n: 28, insertLeft: false, split: 46, chunk: [47, 50], band: [10, 41],
+              move: [46, 0, 64, 55], slope: 0,      post: 32, label: [52, 28], top: 15, pad: 7 },
   projects: { key: "sign-projects", n: 22, insertLeft: false, split: 41, chunk: [41, 46], band: [10, 45],
-              move: [41, 0, 64, 50], slope: -0.145, post: 32, label: [44, 25], top: 13, pad: 7 },
-  about:    { key: "sign-now",      n: 0,  insertLeft: false, split: 0,  chunk: [0, 0],   band: [0, 0],
-              move: [0, 0, 0, 0],    slope: 0,      post: 32, label: [38, 30], top: 16, pad: 6 },
+              move: [41, 0, 64, 50], slope: -0.145, post: 32, label: [41, 25], top: 13, pad: 7 },
+  // Clear plank face runs from the left vine (col 22) to the right border;
+  // widened 8 columns so the hanging lantern clears the label.
+  about:    { key: "sign-now",      n: 8,  insertLeft: false, split: 47, chunk: [42, 47], band: [15, 43],
+              move: [47, 0, 64, 55], slope: 0,      post: 32, label: [39, 30], top: 16, pad: 6 },
   reading:  { key: "sign-reading",  n: 22, insertLeft: true,  split: 21, chunk: [22, 27], band: [17, 42],
-              move: [0, 0, 21, 52],  slope: -0.2,   post: 54, label: [40, 32], top: 19, pad: 6 },
+              move: [0, 0, 21, 52],  slope: -0.2,   post: 54, label: [44, 31], top: 19, pad: 6 },
 };
 
 function widenSign(src: CanvasImageSource, s: SignSpec): HTMLCanvasElement {
@@ -444,8 +465,12 @@ export function PlatformerGame() {
         // Off-screen sign cues (narrow screens): "< About Me" / "Reading >"
         private edgeCues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null } =
           { left: null, right: null };
+        // Same for the social tiles, on the stone row: "< LinkedIn" / "Email >"
+        private socialCues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null } =
+          { left: null, right: null };
+        private socialCueY = 0;
         // Social badges
-        private socialLinks: Array<{ x: number; url: string }> = [];
+        private socialLinks: Array<{ x: number; url: string; label: string }> = [];
         private activeSocial = -1;
         // HUD
         private hud: Phaser.GameObjects.Image | null = null;
@@ -462,7 +487,6 @@ export function PlatformerGame() {
         private landUntil = 0;
         private textSeq = 0;
         // Ambient
-        private mistSprites: Array<{ img: Phaser.GameObjects.Image; vx: number }> = [];
         private butterflies: Array<{ spr: Phaser.GameObjects.Sprite; vx: number; baseY: number; phase: number }> = [];
         // Petals drifting down from the rhododendron canopy; respawn at a
         // random canopy pixel (world px) once they sink into the grass.
@@ -472,13 +496,20 @@ export function PlatformerGame() {
           vy: number; drift: number; amp: number; freq: number; phase: number;
         }> = [];
         private petalSpawns: Array<[number, number]> = [];
-        // Dad-joke bubble
+        // Dad-joke bubble (also carries the one-time "go read a sign" nudge)
         private jokeBubble: Phaser.GameObjects.Image | null = null;
         private jokeShown  = false;
+        private nudge: "pending" | "showing" | "done" = "pending";
+        private touchLike = false;
+        // Hero-tree alpha (native px) and its world top-left, so the bubble
+        // can lean out past the crown into open sky.
+        private treeMask: { a: Uint8ClampedArray; w: number; h: number; x: number; y: number } | null = null;
 
         private lastInputTime = 0;   // ms timestamp of last input (set to scene start in create)
         private readonly IDLE_DELAY  = 3000;  // ms before the look-around idle kicks in
         private readonly JOKE_DELAY  = 10000; // ms idle before the dad joke
+        private readonly NUDGE_DELAY = 3000;  // ms with no input before the one-time nudge
+        private readonly BUBBLE_DY   = 34;    // bubble tail tip: just above the panda's head
         private readonly SPEED   = 180;
         private readonly JUMP_VY = -600;
 
@@ -495,18 +526,21 @@ export function PlatformerGame() {
           this.lastInputTime  = 0;
           this.jokeBubble     = null;
           this.jokeShown      = false;
+          this.nudge          = "pending";
+          this.treeMask       = null;
           this.signDefs       = [];
           this.signHints      = [];
           this.signHintShown  = [];
           this.unreadMarks    = [];
           this.activeSignIdx  = -1;
           this.edgeCues       = { left: null, right: null };
+          this.socialCues     = { left: null, right: null };
+          this.socialCueY     = 0;
           this.socialLinks    = [];
           this.activeSocial   = -1;
           this.hud            = null;
           this.hudFadesOnMove = false;
           this.hudFaded       = false;
-          this.mistSprites    = [];
           this.butterflies    = [];
           this.petals         = [];
           this.petalSpawns    = [];
@@ -535,7 +569,7 @@ export function PlatformerGame() {
           // Props
           for (const k of ["hero-tree", "sign-about", "sign-projects", "sign-now", "sign-reading",
             "bamboo", "fern-a", "fern-b", "mushrooms", "rocks", "log", "flowers-a", "flowers-b",
-            "tall-grass", "stone-lantern", "prayer-flags", "mist-a", "mist-b", "fireflies"])
+            "tall-grass", "stone-lantern", "prayer-flags", "fireflies"])
             img(k, `${G}/props/${k}.png`);
           for (let i = 0; i < 9; i++)
             img(`butterfly-${i}`, `${G}/props/butterfly/f_${padN(i)}.png`);
@@ -631,9 +665,10 @@ export function PlatformerGame() {
         // (x, y) sits on the text; y=0.5 means the first line's cap centre.
         private pixelText(
           x: number, y: number, s: string,
-          o: PixelTextOpts & { origin?: [number, number]; key?: string } = {},
+          o: PixelTextOpts & { origin?: [number, number]; key?: string; plate?: Plate } = {},
         ) {
-          const t = rasterPixelText(PIXEL_FONT, s, o);
+          const raw = rasterPixelText(PIXEL_FONT, s, o);
+          const t = o.plate ? platePixelText(raw, o.plate) : raw;
           const key = o.key ?? `ptext-${this.textSeq++}`;
           this.canvasTexture(key, t.canvas);
           const [ox, oy] = o.origin ?? [0, 0];
@@ -641,16 +676,28 @@ export function PlatformerGame() {
           return this.add.image(x, y, key).setOrigin(ox, originY).setScale(S);
         }
 
-        // An unread marker: a small gold "!" (drawn, not typed), 4x11 px.
+        // An unread marker: a chunky "!" on a cream rounded badge with a dark
+        // outline and a little tail pointing at the board (11x14 px, drawn).
         private unreadTexture(): string {
           const key = "unread-mark";
           if (this.textures.exists(key)) return key;
           const c = document.createElement("canvas");
-          c.width = 4; c.height = 11;
+          c.width = 11; c.height = 14;
           const ctx = c.getContext("2d")!;
-          ctx.fillStyle = OUTLINE; ctx.fillRect(0, 0, 4, 7); ctx.fillRect(0, 7, 4, 4);
-          ctx.fillStyle = "#ffd75e"; ctx.fillRect(1, 1, 2, 5); ctx.fillRect(1, 8, 2, 2);
-          ctx.fillStyle = "#fff6c8"; ctx.fillRect(1, 1, 1, 2);
+          const px = (col: string, x: number, y: number, w = 1, h = 1) => { ctx.fillStyle = col; ctx.fillRect(x, y, w, h); };
+          // Outline: rounded 11x12 body (2px-cut corners) + tail.
+          px(OUTLINE, 2, 0, 7, 1); px(OUTLINE, 1, 1, 9, 1); px(OUTLINE, 0, 2, 11, 8);
+          px(OUTLINE, 1, 10, 9, 1); px(OUTLINE, 2, 11, 7, 1);
+          px(OUTLINE, 3, 12, 5, 1); px(OUTLINE, 4, 13, 3, 1);
+          // Cream face with a warm shade along the bottom edge.
+          px(CREAM, 2, 1, 7, 1); px(CREAM, 1, 2, 9, 8); px(CREAM, 2, 10, 7, 1);
+          px("#d8c79a", 2, 10, 7, 1); px("#d8c79a", 9, 3, 1, 7);
+          px("#d8c79a", 4, 11, 3, 1); px(CREAM, 5, 12, 1, 1);
+          px("#fffbe8", 2, 2, 2, 1); px("#fffbe8", 2, 3, 1, 1);
+          // The "!" in red-orange with a darker right edge.
+          px("#d4492a", 4, 2, 3, 5); px("#d4492a", 4, 8, 3, 2);
+          px("#9c2e1a", 6, 2, 1, 5); px("#9c2e1a", 6, 8, 1, 2);
+          px("#f07a4a", 4, 2, 1, 2);
           return this.canvasTexture(key, c);
         }
 
@@ -679,6 +726,7 @@ export function PlatformerGame() {
             window.matchMedia?.("(pointer: coarse)").matches ||
             "ontouchstart" in window ||
             window.innerWidth <= 820;
+          this.touchLike = touchLike;
 
           // ── Vertical layout: grass row, optional dirt row, then a stone band
           // tall enough for the social frames (+ "click me!") to sit fully in it,
@@ -708,7 +756,7 @@ export function PlatformerGame() {
           this.lastInputTime = this.time.now;
 
           // ── Depth order (back → front) ─────────────────────────────────────────
-          const D_FAR = 0, D_MID = 1, D_MIST = 2, D_NEAR = 3, D_TREE = 4, D_BGPROP = 5,
+          const D_FAR = 0, D_MID = 1, D_NEAR = 3, D_TREE = 4, D_BGPROP = 5,
                 D_COVER = 6, D_SIGN = 7, D_PLATFORM = 12, D_PLAYER = 13,
                 D_GROUND = 14, D_SOCIAL = 15, D_AMBIENT = 20, D_HINT = 25, D_UI = 30;
 
@@ -784,7 +832,7 @@ export function PlatformerGame() {
           bamboo(width - 56, true);
 
           // ── Stone lantern (one; the signs carry their own lanterns) ───────────
-          const lanterns = [onGround("stone-lantern", width * 0.315, D_BGPROP)];
+          const lanterns = [onGround("stone-lantern", width * 0.325, D_BGPROP)];
 
           // ── Ground cover (sparse, kept clear of the signs and planks) ─────────
           const cover: Array<[string, number, boolean]> = [
@@ -801,18 +849,8 @@ export function PlatformerGame() {
           onGround("mushrooms", width - 46, D_BGPROP + 0.2, 2, true);
           for (const [key, x, flip] of cover) onGround(key, x, D_COVER, 2, flip);
 
-          // ── Mist wisps (slow, low alpha, behind the play layer) ───────────────
-          this.mistSprites = [];
-          for (let m = 0; m < 6; m++) {
-            const key = m % 2 ? "mist-b" : "mist-a";
-            const mx  = (m + 0.3 + Math.random() * 0.4) * (width / 6);
-            const my  = groundY * (0.30 + Math.random() * 0.5);
-            const img = this.add.image(Math.round(mx), Math.round(my), key)
-              .setScale(S).setAlpha(0.16 + Math.random() * 0.14).setDepth(D_MIST)
-              .setFlipX(Math.random() > 0.5);
-            const vx = (5 + Math.random() * 8) * (Math.random() > 0.5 ? 1 : -1);
-            this.mistSprites.push({ img, vx });
-          }
+          // (No drifting mist wisps: translucent sprites over the 4px sky read
+          // as smudges; the mid-forest layer already carries the valley haze.)
 
           // ── Fireflies (pulsing) near the groves ────────────────────────────────
           const ffSpots: Array<[number, number]> = [
@@ -840,14 +878,15 @@ export function PlatformerGame() {
             if (touchLike) {
               // Kept clear of the pause button (top-right, ~56px); fades after
               // the first move.
-              const [hx, hy] = this.hudPos((screenW - 56) / 2, 14);
-              this.hud = this.pixelText(hx, hy, "< > move · JUMP · READ signs", { origin: [0.5, 0], key: "hud-touch" });
+              const [hx, hy] = this.hudPos((screenW - 56) / 2, 12);
+              this.hud = this.pixelText(hx, hy, "< > move · JUMP · READ signs",
+                { origin: [0.5, 0], key: "hud-touch", plate: { padX: 4 } });
               this.hudFadesOnMove = true;
             } else {
-              const [hx, hy] = this.hudPos(screenW / 2, 14);
+              const [hx, hy] = this.hudPos(screenW / 2, 10);
               this.hud = this.pixelText(hx, hy,
                 "WASD / Arrows move · SHIFT sprint · ENTER read signs · ESC pause",
-                { origin: [0.5, 0], key: "hud-desktop" });
+                { origin: [0.5, 0], key: "hud-desktop", plate: { padX: 5 } });
             }
             this.hud.setDepth(D_UI).setScrollFactor(0);
           }
@@ -915,8 +954,10 @@ export function PlatformerGame() {
               this.unreadMarks.push(mark);
             } else this.unreadMarks.push(null);
             // Keycap hint over the sign post, shown when the panda stands there.
-            const hint = this.add.image(sx, groundY - 18 * S, keycap)
-              .setScale(S).setAlpha(0).setDepth(D_HINT);
+            // Sits above the board, where the unread "!" is (hidden while the keycap shows),
+            // so it covers neither the panda nor the label.
+            const hint = this.add.image(left + spec.label[0] * S, top + (spec.top - 1) * S, keycap)
+              .setOrigin(0.5, 1).setScale(S).setAlpha(0).setDepth(D_HINT + 0.1);
             this.tweens.add({ targets: hint, y: hint.y - 2, duration: 600, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
             this.signHints.push(hint);
             this.signHintShown.push(false);
@@ -946,7 +987,7 @@ export function PlatformerGame() {
             for (const soc of theme.socials) {
               const sx = Math.round(soc.xFrac * width / S) * S;
               const left = sx - FRAME / 2;
-              this.socialLinks.push({ x: sx, url: soc.url });
+              this.socialLinks.push({ x: sx, url: soc.url, label: soc.label });
               this.add.image(left, frameTop, "stone-frame-56")
                 .setOrigin(0, 0).setScale(S).setDepth(D_SOCIAL);
               const badgeImg = this.add.image(left + 12 * S, frameTop + 12 * S, SOCIAL_BADGE[soc.label])
@@ -958,21 +999,38 @@ export function PlatformerGame() {
                 this.pixelText(sx, frameTop + LABEL_TOP, "click me!", { origin: [0.5, 0], key: "click-me" })
                   .setDepth(D_SOCIAL + 0.2);
             }
+            this.socialCueY = frameTop + FRAME / 2;
           }
 
-          // ── Off-screen sign cues (only matter when the view is narrower) ──────
+          // ── Off-screen cues for signs and social tiles (narrow views only) ────
+          // Each sits on a small dark plate so the dirt/cobbles don't show
+          // through the letters.
           if (viewW < width) {
+            const CUE_PLATE: Plate = { padX: 2, padY: 0, alpha: 0.72 };
+            const cueTex = (key: string, s: string) =>
+              this.canvasTexture(key, platePixelText(rasterPixelText(PIXEL_FONT, s), CUE_PLATE).canvas);
             const mk = (s: string, key: string, ox: number) =>
-              this.pixelText(0, 0, s, { origin: [ox, 0.5], key }).setScrollFactor(0).setDepth(D_UI).setVisible(false);
-            // One image per side; its texture is swapped to the nearest hidden sign.
+              this.pixelText(0, 0, s, { origin: [ox, 0.5], key, plate: CUE_PLATE })
+                .setScrollFactor(0).setDepth(D_UI).setVisible(false);
+            // One image per side; its texture is swapped to the nearest hidden item.
             this.edgeCues.left  = mk("<", "edge-cue-left", 0);
             this.edgeCues.right = mk(">", "edge-cue-right", 1);
             for (const d of this.signDefs) {
-              this.canvasTexture(`edge-l-${d.modalId}`, rasterPixelText(PIXEL_FONT, `< ${d.name}`).canvas);
-              this.canvasTexture(`edge-r-${d.modalId}`, rasterPixelText(PIXEL_FONT, `${d.name} >`).canvas);
+              cueTex(`edge-l-${d.modalId}`, `< ${d.name}`);
+              cueTex(`edge-r-${d.modalId}`, `${d.name} >`);
             }
-            for (const cue of [this.edgeCues.left, this.edgeCues.right])
-              this.tweens.add({ targets: cue, alpha: 0.6, duration: 800, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+            const cues = [this.edgeCues.left, this.edgeCues.right];
+            if (this.socialLinks.length) {
+              this.socialCues.left  = mk("<", "soc-cue-left", 0);
+              this.socialCues.right = mk(">", "soc-cue-right", 1);
+              for (const l of this.socialLinks) {
+                cueTex(`edge-l-soc-${l.label}`, `< ${l.label}`);
+                cueTex(`edge-r-soc-${l.label}`, `${l.label} >`);
+              }
+              cues.push(this.socialCues.left, this.socialCues.right);
+            }
+            for (const cue of cues)
+              this.tweens.add({ targets: cue, alpha: 0.7, duration: 800, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
           }
 
           // ── Butterflies ───────────────────────────────────────────────────────
@@ -998,6 +1056,7 @@ export function PlatformerGame() {
             ctx.drawImage(src, 0, 0);
             const a = ctx.getImageData(0, 0, c.width, c.height).data;
             const tl = tree.getTopLeft();
+            this.treeMask = { a, w: c.width, h: c.height, x: tl.x, y: tl.y };
             for (let y = 24; y < 172; y += 4) for (let x = 0; x < c.width; x += 4)
               if (a[(y * c.width + x) * 4 + 3] > 0)
                 this.petalSpawns.push([tl.x + x * S, tl.y + y * S]);
@@ -1104,6 +1163,7 @@ export function PlatformerGame() {
             left = right = jumpPressed = actionPressed = false;
             this.lastInputTime = time;
             this.hideJoke();
+            if (this.nudge === "showing") this.nudge = "done";
           }
 
           // HUD: hidden while an overlay is open; the touch hint fades out
@@ -1123,8 +1183,16 @@ export function PlatformerGame() {
           if (anyInput) {
             this.lastInputTime = time;
             this.hideJoke();
+            this.nudge = "done";
           }
           const idleMs = time - this.lastInputTime;
+          // One-time nudge: no input yet ~3s after the scene starts.
+          if (this.nudge === "pending" && !uiOpen && onGround && idleMs >= this.NUDGE_DELAY && !this.jokeShown) {
+            this.nudge = "showing";
+            this.showBubble(this.touchLike
+              ? "Psst! Walk to a sign and tap READ"
+              : "Psst! Walk to a sign and press ENTER");
+          }
 
           // ── Normal movement ────────────────────────────────────────────────────
           if (left)       { body.setVelocityX(-speed); this.player.setFlipX(true); }
@@ -1151,22 +1219,21 @@ export function PlatformerGame() {
           } else if (idleMs >= this.IDLE_DELAY) {
             // 3s+ idle — look around
             this.player.play("LookAround", true);
-            if (idleMs >= this.JOKE_DELAY && !this.jokeShown && !uiOpen) this.showJoke();
+            if (idleMs >= this.JOKE_DELAY && !uiOpen && (!this.jokeShown || this.nudge === "showing")) {
+              // The jokes take over from an unanswered nudge.
+              if (this.nudge === "showing") { this.hideJoke(); this.nudge = "done"; }
+              this.showJoke();
+            }
           } else {
             this.player.play("Idle", true);
           }
 
           // Keep joke bubble's tail on the panda's head
           if (this.jokeBubble) {
-            this.jokeBubble.setPosition(Math.round(this.player.x), Math.round(this.player.y - 40));
+            this.jokeBubble.setPosition(Math.round(this.player.x), Math.round(this.player.y - this.BUBBLE_DY));
           }
 
           // ── Ambient motion ─────────────────────────────────────────────────────
-          for (const ms of this.mistSprites) {
-            ms.img.x += ms.vx * dt;
-            if (ms.vx > 0 && ms.img.x > width + 160) ms.img.x = -160;
-            if (ms.vx < 0 && ms.img.x < -160)        ms.img.x = width + 160;
-          }
           const t = time / 1000;
           for (const b of this.butterflies) {
             b.spr.x += b.vx * dt;
@@ -1207,6 +1274,8 @@ export function PlatformerGame() {
           const nearGround = body.bottom >= this.groundY - 24;
           for (let i = 0; i < this.signHints.length; i++) {
             const show = i === nearSignIdx && nearGround && !uiOpen;
+            const mark = this.unreadMarks[i];
+            if (mark) mark.setVisible(!show);
             if (show !== this.signHintShown[i]) {
               this.signHintShown[i] = show;
               this.tweens.add({ targets: this.signHints[i], alpha: show ? 1 : 0, duration: 150 });
@@ -1218,30 +1287,44 @@ export function PlatformerGame() {
             }));
           }
 
-          // ── Off-screen sign cues ───────────────────────────────────────────────
-          const cues = this.edgeCues;
-          if (cues.left && cues.right) {
-            const view = this.cameras.main.worldView;
+          // ── Off-screen sign / social cues ──────────────────────────────────────
+          const view = this.cameras.main.worldView;
+          const updateCues = (
+            cues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null },
+            xs: number[], keyOf: (i: number) => string, worldY: number, itemHalf = 0,
+          ) => {
+            if (!cues.left || !cues.right) return;
             let li = -1, ri = -1;
-            for (let i = 0; i < this.signDefs.length; i++) {
-              const x = this.signDefs[i].x;
-              if (x + 24 < view.x) li = i;                       // nearest to the left
-              else if (x - 24 > view.right && ri < 0) ri = i;    // nearest to the right
+            for (let i = 0; i < xs.length; i++) {
+              if (xs[i] + 24 < view.x) li = i;                       // nearest to the left
+              else if (xs[i] - 24 > view.right && ri < 0) ri = i;    // nearest to the right
             }
-            // On the dark soil just under the grass line: ground level, clear backdrop.
-            const y = (this.groundY + 16 * S) * this.zoom;       // screen px (no vertical scroll)
+            const y = worldY * this.zoom;                             // screen px (no vertical scroll)
             const place = (img: Phaser.GameObjects.Image, idx: number, side: "l" | "r") => {
               const on = idx >= 0 && !uiOpen;
               img.setVisible(on);
               if (!on) return;
-              const key = `edge-${side}-${this.signDefs[idx].modalId}`;
+              const key = `edge-${side}-${keyOf(idx)}`;
               if (img.texture.key !== key) img.setTexture(key);
-              const [hx, hy] = this.hudPos(side === "l" ? 6 : this.scale.width - 6, y);
+              // Hidden while an item on screen would sit under the cue (a tile
+              // half scrolled in at that edge already shows the way).
+              if (itemHalf) {
+                const w = img.displayWidth + 8;                   // world px (zoom cancels out)
+                const [a, b] = side === "l" ? [view.x, view.x + w] : [view.right - w, view.right];
+                if (xs.some(x => x + itemHalf > a && x - itemHalf < b)) { img.setVisible(false); return; }
+              }
+              const [hx, hy] = this.hudPos(side === "l" ? 4 : this.scale.width - 4, y);
               img.setPosition(Math.round(hx), Math.round(hy));
             };
             place(cues.left, li, "l");
             place(cues.right, ri, "r");
-          }
+          };
+          // Signs: on the dark soil just under the grass line.
+          updateCues(this.edgeCues, this.signDefs.map(d => d.x), i => this.signDefs[i].modalId,
+            this.groundY + 16 * S);
+          // Social tiles: level with the frames on the stone row.
+          updateCues(this.socialCues, this.socialLinks.map(l => l.x), i => `soc-${this.socialLinks[i].label}`,
+            this.socialCueY, 19 * S);                          // frame half-width, less a sliver
 
           // ── Social proximity (link triggers) ───────────────────────────────────
           let nearSocialIdx = -1;
@@ -1292,52 +1375,111 @@ export function PlatformerGame() {
         private showJoke(): void {
           if (this.jokeShown) return;
           this.jokeShown = true;
-
           const jokes: string[] = this.cache.json.get("dad-jokes") ?? [];
           if (!jokes.length) return;
-          const joke = jokes[Math.floor(Math.random() * jokes.length)];
+          this.showBubble(jokes[Math.floor(Math.random() * jokes.length)]);
+        }
 
-          // Balanced lines, crisp text, drawn with the panel at native scale.
-          const txt = rasterPixelText(PIXEL_FONT, joke, {
+        // Leftmost / rightmost opaque crown pixel (world x) across world rows y0..y1.
+        private crownExtent(y0: number, y1: number): [number, number] | null {
+          const m = this.treeMask;
+          if (!m) return null;
+          let lo = Infinity, hi = -Infinity;
+          const r0 = Math.max(0, Math.floor((y0 - m.y) / S)), r1 = Math.min(m.h - 1, Math.ceil((y1 - m.y) / S));
+          for (let r = r0; r <= r1; r++) for (let q = 0; q < m.w; q++) {
+            if (m.a[(r * m.w + q) * 4 + 3] === 0) continue;
+            if (q < lo) lo = q;
+            if (q > hi) hi = q;
+          }
+          return hi < lo ? null : [m.x + lo * S, m.x + (hi + 1) * S];
+        }
+
+        // Speech bubble over the panda: balanced crisp text on a cream panel,
+        // drawn at native scale. The tail tip stays on the panda's head; in the
+        // tree the panel leans out past the crown into open sky, and it is
+        // always kept inside the view.
+        private showBubble(text: string): void {
+          this.hideBubbleImage();
+          const txt = rasterPixelText(PIXEL_FONT, text, {
             fill: INK, outline: null, maxWidth: 128, align: "center",
           });
-          const pad = 5, tail = 5;
+          const pad = 5;
           const bw = txt.w + pad * 2, bh = txt.h + pad * 2 - 2;
-          // In the tree the bubble leans out over open sky instead of covering
-          // the crown: the tail stays on the panda, the panel shifts outward.
-          const treeX = this.worldW * 0.5;
-          const dx = this.player.x - treeX;
-          const side = Math.abs(dx) < 200 ? (dx >= 0 ? 1 : -1) : 0;
-          const tailX = side > 0 ? 8 : side < 0 ? bw - 9 : Math.floor(bw / 2);
+          const ax = Math.round(this.player.x), ay = Math.round(this.player.y - this.BUBBLE_DY); // tail tip (world)
+          const body = this.player.body as Phaser.Physics.Arcade.Body;
+          const view = this.cameras.main.worldView;
+          const inTree = body.bottom < this.groundY - 24 && Math.abs(this.player.x - this.worldW * 0.5) < 220;
+          const clampLeft = (l: number) =>
+            Math.round(Math.max(view.x + 4, Math.min(view.right - 4 - bw * S, l)) / S) * S;
+          // Out of the tree: centred over the panda with a short tail.
+          let tail = 5;                                        // native rows
+          let left = clampLeft(ax - Math.floor(bw / 2) * S);   // world x of the panel
+          if (inTree) {
+            // Try a few heights; at each, clear the crown's edge on the panda's
+            // side, and keep the shortest tail that isn't too flat to read.
+            const side = this.player.x >= this.worldW * 0.5 ? 1 : -1;
+            let best = Infinity;
+            for (let t = 8; t <= 36; t += 2) {
+              const bottom = ay - t * S, top = bottom - bh * S;
+              const ext = this.crownExtent(top, bottom);
+              let l = ax - Math.floor(bw / 2) * S;
+              if (ext) l = side > 0 ? Math.max(ax - 10 * S, ext[1] + 2 * S)
+                                    : Math.min(ax + 10 * S - bw * S, ext[0] - 2 * S - bw * S);
+              l = clampLeft(l);
+              const root = Math.max(l + 6 * S, Math.min(l + (bw - 7) * S, ax));
+              const run = Math.abs(root - ax) / S;
+              const len = Math.hypot(run, t) + (t < 0.5 * run ? 1000 : 0);
+              if (len < best - 1) { best = len; tail = t; left = l; }
+            }
+          }
+          // Native coords relative to the panel's top-left.
+          const tipX = Math.round((ax - left) / S);
+          const baseX = Math.max(6, Math.min(bw - 7, tipX));   // tail root on the panel's bottom edge
+          const cx0 = Math.min(0, tipX - 1), cx1 = Math.max(bw, tipX + 2);
+          const cw = cx1 - cx0, ch = bh + tail;
+          const ox = -cx0;                                      // panel offset in the canvas
           const c = document.createElement("canvas");
-          c.width = bw; c.height = bh + tail;
+          c.width = cw; c.height = ch;
           const ctx = c.getContext("2d")!;
           ctx.fillStyle = INK;
-          ctx.fillRect(1, 0, bw - 2, bh); ctx.fillRect(0, 1, bw, bh - 2);
+          ctx.fillRect(ox + 1, 0, bw - 2, bh); ctx.fillRect(ox, 1, bw, bh - 2);
           ctx.fillStyle = CREAM;
-          ctx.fillRect(2, 1, bw - 4, bh - 2); ctx.fillRect(1, 2, bw - 2, bh - 4);
-          // stepped tail
-          for (let i = 0; i < tail; i++) {
-            const w = Math.max(0, 5 - i * 2);
-            ctx.fillStyle = INK;
-            ctx.fillRect(tailX - Math.floor(w / 2) - 1, bh - 1 + i, w + 2, 1);
-            if (w > 0) { ctx.fillStyle = CREAM; ctx.fillRect(tailX - Math.floor(w / 2), bh - 1 + i, w, 1); }
+          ctx.fillRect(ox + 2, 1, bw - 4, bh - 2); ctx.fillRect(ox + 1, 2, bw - 2, bh - 4);
+          // Tail: a wedge tapering from ~5px at its root on the panel edge to
+          // 1px at the tip, cream with a 1px ink outline (open into the panel).
+          const rx = ox + baseX + 0.5, ry = bh - 1, dx = ox + tipX + 0.5 - rx, dy = ch - 0.5 - ry;
+          const dd = dx * dx + dy * dy;
+          const mask = new Uint8Array(cw * ch);
+          for (let y = bh - 1; y < ch; y++) for (let x = 0; x < cw; x++) {
+            const vx = x + 0.5 - rx, vy = y + 0.5 - ry;
+            const t = Math.max(0, Math.min(1, (vx * dx + vy * dy) / dd));
+            const ex = vx - t * dx, ey = vy - t * dy;
+            if (Math.hypot(ex, ey) <= 2.6 * (1 - t) + 0.5 * t) mask[y * cw + x] = 1;
           }
-          ctx.drawImage(txt.canvas, pad, pad - 1);
+          const at = (x: number, y: number) => x >= 0 && y >= 0 && x < cw && y < ch && mask[y * cw + x] === 1;
+          for (let y = bh - 1; y < ch; y++) for (let x = 0; x < cw; x++) {
+            if (at(x, y)) { ctx.fillStyle = CREAM; ctx.fillRect(x, y, 1, 1); continue; }
+            if (y < bh) continue;
+            if (at(x - 1, y) || at(x + 1, y) || at(x, y - 1) || at(x, y + 1) ||
+                at(x - 1, y - 1) || at(x + 1, y - 1)) { ctx.fillStyle = INK; ctx.fillRect(x, y, 1, 1); }
+          }
+          ctx.drawImage(txt.canvas, ox + pad, pad - 1);
           const key = this.canvasTexture(`joke-${this.textSeq++}`, c);
-          this.jokeBubble = this.add.image(Math.round(this.player.x), Math.round(this.player.y - 40), key)
-            .setOrigin((tailX + 0.5) / bw, 1).setScale(S).setDepth(26);
+          this.jokeBubble = this.add.image(ax, ay, key)
+            .setOrigin((ox + tipX + 0.5) / cw, 1).setScale(S).setDepth(26);
+        }
+
+        private hideBubbleImage(): void {
+          if (!this.jokeBubble) return;
+          const key = this.jokeBubble.texture.key;
+          this.jokeBubble.destroy();
+          if (this.textures.exists(key)) this.textures.remove(key);
+          this.jokeBubble = null;
         }
 
         private hideJoke(): void {
-          if (!this.jokeShown) return;
           this.jokeShown = false;
-          if (this.jokeBubble) {
-            const key = this.jokeBubble.texture.key;
-            this.jokeBubble.destroy();
-            if (this.textures.exists(key)) this.textures.remove(key);
-          }
-          this.jokeBubble = null;
+          this.hideBubbleImage();
         }
 
         private startTransition(nextIndex: number, playerEnteredFromLeft: boolean) {
