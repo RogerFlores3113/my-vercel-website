@@ -40,8 +40,13 @@ const PANDA_ANIMS: Record<string, {
   Land:       { dir: "land",        frames: 4, frameRate: 16, repeat: 0,  dy: [0, -3, -3, -4] },
 };
 // Normalised panda frame canvas. Source columns >= 57 only ever hold tail
-// pixels that wrapped around the frame edge, so they are dropped.
+// pixels that wrapped around the frame edge (still the case in a few slow_run
+// and jump frames; run's tails were repaired and have nothing there), so they
+// are dropped for every animation.
 const PANDA_W = 60, PANDA_H = 68, PANDA_SRC_W = 57;
+
+// Falling petals: 16x16 frames, 6-frame tumbling loops (pink petals, green leaves).
+const PETAL_FRAMES = 6;
 
 function padN(n: number) { return String(n).padStart(3, "0"); }
 
@@ -411,8 +416,10 @@ export function PlatformerGame() {
         "log": 11, "flowers-a": 3, "flowers-b": 3, "tall-grass": 2, "hero-tree": 0,
         "bamboo": 0,
       };
+      // 32x32 badges sit in the 56x56 stone frame's opening at (12, 12),
+      // i.e. centred on it; both are drawn at S.
       const SOCIAL_BADGE: Record<string, string> = {
-        LinkedIn: "badge-linkedin", GitHub: "badge-github", Email: "badge-email",
+        LinkedIn: "badge-linkedin-32", GitHub: "badge-github-32", Email: "badge-email-32",
       };
       // ── RoomScene — all shared room logic ─────────────────────────────────────
       class RoomScene extends Phaser.Scene {
@@ -457,6 +464,14 @@ export function PlatformerGame() {
         // Ambient
         private mistSprites: Array<{ img: Phaser.GameObjects.Image; vx: number }> = [];
         private butterflies: Array<{ spr: Phaser.GameObjects.Sprite; vx: number; baseY: number; phase: number }> = [];
+        // Petals drifting down from the rhododendron canopy; respawn at a
+        // random canopy pixel (world px) once they sink into the grass.
+        private petals: Array<{
+          spr: Phaser.GameObjects.Sprite;
+          x0: number; y: number; age: number; wait: number;
+          vy: number; drift: number; amp: number; freq: number; phase: number;
+        }> = [];
+        private petalSpawns: Array<[number, number]> = [];
         // Dad-joke bubble
         private jokeBubble: Phaser.GameObjects.Image | null = null;
         private jokeShown  = false;
@@ -493,6 +508,8 @@ export function PlatformerGame() {
           this.hudFaded       = false;
           this.mistSprites    = [];
           this.butterflies    = [];
+          this.petals         = [];
+          this.petalSpawns    = [];
           this.wasOnGround    = false;
           this.landUntil      = 0;
         }
@@ -522,8 +539,12 @@ export function PlatformerGame() {
             img(k, `${G}/props/${k}.png`);
           for (let i = 0; i < 9; i++)
             img(`butterfly-${i}`, `${G}/props/butterfly/f_${padN(i)}.png`);
+          // Falling petals / leaves from the rhododendron (6-frame tumbles)
+          for (const kind of ["pink", "leaf"])
+            for (let i = 0; i < PETAL_FRAMES; i++)
+              img(`petal-${kind}-${i}`, `${G}/props/petal/${kind}_f${i}.png`);
           // UI
-          for (const k of ["badge-linkedin", "badge-github", "badge-email", "stone-frame", "keycap"])
+          for (const k of ["badge-linkedin-32", "badge-github-32", "badge-email-32", "stone-frame-56", "keycap"])
             img(k, `${G}/ui/${k}.png`);
 
           // ── Dad jokes ────────────────────────────────────────────────────────
@@ -664,8 +685,13 @@ export function PlatformerGame() {
           // clear of the touch controls. The dirt row is dropped before the tree
           // crown would be pushed off the top.
           const T = 32 * S;
-          const FRAME = 112;
-          const FRAME_BLOCK = 6 + FRAME + 2 + 20 + 4;     // gap, frame, gap, label, gap
+          // stone-frame-56 at S: 112px, with 3 clear native rows on each side.
+          const FRAME = 56 * S, FRAME_PAD = 3 * S;
+          const FRAME_GAP = 2;                            // stone top → frame canvas
+          const LABEL_TOP = FRAME - FRAME_PAD + 2;        // "click me!" box under the visible frame
+          const LABEL_H = (TEXT_LINE + 2) * S;            // its line box (26px)
+          const LABEL_CLEAR = 12;                         // to the screen's bottom edge
+          const FRAME_BLOCK = FRAME_GAP + LABEL_TOP + LABEL_H + LABEL_CLEAR;
           const reserve = touchLike ? 96 / this.zoom : 0; // fixed touch buttons
           const want = Math.round(height * 0.72);
           const minGround = Math.min(want, 500);          // keeps the tree crown in frame
@@ -734,7 +760,7 @@ export function PlatformerGame() {
           };
 
           // ── Hero tree (rhododendron) — central, platforms sit in its branches ──
-          onGround("hero-tree", width * 0.5, D_TREE, 4);
+          const tree = onGround("hero-tree", width * 0.5, D_TREE, 4);
 
           // ── Bamboo groves + prayer flags ──────────────────────────────────────
           // bamboo.png has 2 stray light rows top and bottom; use a cropped frame.
@@ -912,22 +938,24 @@ export function PlatformerGame() {
           this.events.once(Phaser.Scenes.Events.DESTROY,  () => window.removeEventListener("open-modal", onModal));
 
           // ── Social badges — stone frames sitting fully in the stone band ──────
-          // NOTE: frame (112px) + badges (64px) are drawn at 1x: at S=2 the frame
-          // is 224px tall and doesn't fit the ground band.
+          // 56px frame + 32px badge at S (112px / 64px on screen), the badge in
+          // the frame's opening at native (12, 12). Top-left corners snap to S.
           this.socialLinks = [];
           if (theme.socials) {
-            const frameY = stoneY + 6 + FRAME / 2;
+            const frameTop = stoneY + FRAME_GAP;
             for (const soc of theme.socials) {
-              const sx = Math.round(soc.xFrac * width);
+              const sx = Math.round(soc.xFrac * width / S) * S;
+              const left = sx - FRAME / 2;
               this.socialLinks.push({ x: sx, url: soc.url });
-              this.add.image(sx, frameY, "stone-frame").setDepth(D_SOCIAL);
-              const badgeImg = this.add.image(sx, frameY, SOCIAL_BADGE[soc.label])
-                .setDepth(D_SOCIAL + 0.1);
+              this.add.image(left, frameTop, "stone-frame-56")
+                .setOrigin(0, 0).setScale(S).setDepth(D_SOCIAL);
+              const badgeImg = this.add.image(left + 12 * S, frameTop + 12 * S, SOCIAL_BADGE[soc.label])
+                .setOrigin(0, 0).setScale(S).setDepth(D_SOCIAL + 0.1);
               badgeImg.setInteractive({ useHandCursor: true });
               badgeImg.on("pointerdown", () => window.open(soc.url, "_blank"));
               // "click me!" directly under the GitHub frame, on the stone
               if (soc.label === "GitHub")
-                this.pixelText(sx, frameY + FRAME / 2 + 2, "click me!", { origin: [0.5, 0], key: "click-me" })
+                this.pixelText(sx, frameTop + LABEL_TOP, "click me!", { origin: [0.5, 0], key: "click-me" })
                   .setDepth(D_SOCIAL + 0.2);
             }
           }
@@ -958,6 +986,44 @@ export function PlatformerGame() {
             const spr = this.add.sprite(Math.round(width * (0.3 + b * 0.4)), baseY, "butterfly-0")
               .setScale(S).setDepth(D_AMBIENT).play({ key: "Butterfly", startFrame: b * 4 });
             this.butterflies.push({ spr, vx: (b ? -1 : 1) * (22 + b * 6), baseY, phase: b * 2 });
+          }
+
+          // ── Falling petals (behind the signs, planks and panda) ───────────────
+          // Spawn points: opaque pixels of the canopy (above the trunk), every 4th.
+          {
+            const src = this.textures.get("hero-tree").getSourceImage() as HTMLImageElement;
+            const c = document.createElement("canvas");
+            c.width = src.width; c.height = src.height;
+            const ctx = c.getContext("2d", { willReadFrequently: true })!;
+            ctx.drawImage(src, 0, 0);
+            const a = ctx.getImageData(0, 0, c.width, c.height).data;
+            const tl = tree.getTopLeft();
+            for (let y = 24; y < 172; y += 4) for (let x = 0; x < c.width; x += 4)
+              if (a[(y * c.width + x) * 4 + 3] > 0)
+                this.petalSpawns.push([tl.x + x * S, tl.y + y * S]);
+          }
+          for (const kind of ["pink", "leaf"]) {
+            const key = `Petal-${kind}`;
+            if (!this.anims.exists(key))
+              this.anims.create({ key, frameRate: 7, repeat: -1,
+                frames: Array.from({ length: PETAL_FRAMES }, (_, i) => ({ key: `petal-${kind}-${i}` })) });
+          }
+          this.petals = [];
+          if (this.petalSpawns.length) {
+            const kinds = ["pink", "pink", "leaf", "pink", "pink"];
+            kinds.forEach((kind, i) => {
+              const spr = this.add.sprite(0, 0, `petal-${kind}-0`)
+                .setScale(S).setDepth(D_SIGN - 0.5)
+                .play({ key: `Petal-${kind}`, startFrame: i % PETAL_FRAMES });
+              spr.anims.timeScale = 0.7 + Math.random() * 0.5;
+              const p = { spr, x0: 0, y: 0, age: 0, wait: 0, vy: 0, drift: 0, amp: 0, freq: 0, phase: 0 };
+              this.respawnPetal(p);
+              // Start partway down so the first few aren't all in the canopy.
+              p.y += Math.random() * Math.max(0, groundY - p.y);
+              p.spr.setAlpha(1);
+              this.tweens.killTweensOf(p.spr);
+              this.petals.push(p);
+            });
           }
 
           // ── Player (in front of the planks, behind the ground) ─────────────────
@@ -1108,6 +1174,24 @@ export function PlatformerGame() {
             if (b.vx > 0 && b.spr.x > width + 40) b.spr.x = -40;
             if (b.vx < 0 && b.spr.x < -40)        b.spr.x = width + 40;
           }
+          for (const p of this.petals) {
+            if (p.wait > 0) {
+              p.wait -= dt;
+              if (p.wait <= 0) this.respawnPetal(p);
+              continue;
+            }
+            p.age += dt;
+            const sway = p.age * p.freq + p.phase;
+            // Falls slowest at the ends of each sway, like a real petal.
+            p.y += p.vy * (0.7 + 0.3 * Math.abs(Math.cos(sway))) * dt;
+            const x = p.x0 + p.drift * p.age + Math.sin(sway) * p.amp;
+            p.spr.setPosition(Math.round(x), Math.round(p.y));
+            // Sinks into the grass (drawn in front), then waits a moment.
+            if (p.y > this.groundY + 10 || x < -20 || x > width + 20) {
+              p.spr.setVisible(false);
+              p.wait = 0.5 + Math.random() * 3;
+            }
+          }
 
           // ── Sign proximity (modal triggers) ────────────────────────────────────
           let nearSignIdx = -1;
@@ -1189,6 +1273,20 @@ export function PlatformerGame() {
             this.player.x = Math.max(this.player.x, half + 2);
           if (this.roomIndex === ROOMS.length - 1)
             this.player.x = Math.min(this.player.x, width - half - 2);
+        }
+
+        // Restart a petal at a random canopy pixel, fading in.
+        private respawnPetal(p: RoomScene["petals"][number]): void {
+          const [sx, sy] = this.petalSpawns[Math.floor(Math.random() * this.petalSpawns.length)];
+          p.x0 = sx; p.y = sy; p.age = 0; p.wait = 0;
+          p.vy = 16 + Math.random() * 10;
+          p.drift = 2 + Math.random() * 5;              // a light breeze to the right
+          p.amp = 8 + Math.random() * 10;
+          p.freq = 0.7 + Math.random() * 0.5;
+          p.phase = Math.random() * Math.PI * 2;
+          p.spr.setFlipX(Math.random() < 0.5).setPosition(Math.round(sx), Math.round(sy))
+            .setVisible(true).setAlpha(0);
+          this.tweens.add({ targets: p.spr, alpha: 1, duration: 900, ease: "Sine.easeOut" });
         }
 
         private showJoke(): void {
