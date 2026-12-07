@@ -73,30 +73,22 @@ export default function Boring() {
               <img className="land" src="/boring/hero-sun.svg" alt="" />
             </div>
 
-            {/* Clouds */}
-            <div className="cloud" style={{ top: '7%', width: 'clamp(170px, 21vw, 300px)', ['--rest-x' as string]: '6vw', ['--dur' as string]: '150s', ['--delay' as string]: '-20s' }}>
-              <img src="/boring/cloud-puff.svg" alt="" />
-            </div>
-            <div className="cloud" style={{ top: '19%', width: 'clamp(110px, 12vw, 180px)', opacity: 0.85, ['--rest-x' as string]: '58vw', ['--dur' as string]: '120s', ['--delay' as string]: '-85s' }}>
-              <img src="/boring/cloud-puff-sm.svg" alt="" />
-            </div>
-            <div className="cloud" style={{ top: '30%', width: 'clamp(220px, 30vw, 440px)', opacity: 0.8, ['--rest-x' as string]: '30vw', ['--dur' as string]: '200s', ['--delay' as string]: '-60s' }}>
-              <img src="/boring/cloud-streak.svg" alt="" />
-            </div>
-            <div className="cloud" style={{ top: '41%', width: 'clamp(180px, 22vw, 340px)', opacity: 0.65, ['--rest-x' as string]: '62vw', ['--dur' as string]: '240s', ['--delay' as string]: '-170s' }}>
-              <img src="/boring/cloud-streak.svg" alt="" />
-            </div>
-            <div className="cloud" style={{ top: '13%', width: 'clamp(90px, 9vw, 140px)', opacity: 0.75, ['--rest-x' as string]: '82vw', ['--dur' as string]: '170s', ['--delay' as string]: '-140s' }}>
-              <img src="/boring/cloud-puff-sm.svg" alt="" />
-            </div>
+            {/* Clouds drift through the right of the sky only, clear of the name */}
+            <div className="cloud c1"><img src="/boring/cloud-a.svg" alt="" /></div>
+            <div className="cloud c2"><img src="/boring/cloud-b.svg" alt="" /></div>
+            <div className="cloud c3"><img src="/boring/cloud-c.svg" alt="" /></div>
+            <div className="cloud c4"><img src="/boring/cloud-c.svg" alt="" /></div>
+            <div className="cloud c5"><img src="/boring/cloud-b.svg" alt="" /></div>
 
-            {/* A small high-wing trainer, and a few birds heading home */}
+            {/* A small high-wing trainer */}
             <div className="plane"><img src="/boring/plane.svg" alt="" /></div>
-            <div className="birds"><img src="/boring/birds.svg" alt="" /></div>
 
-            {/* Landscape layers, back to front */}
+            {/* Landscape layers, back to front. Birds share the land's frame so they stay in front of the sun. */}
             <div className="px-wrap" data-parallax="0.03">
               <img className="land" src="/boring/hero-far.svg" alt="" />
+            </div>
+            <div className="px-wrap birds-wrap" data-parallax="0.03">
+              <img className="land birds" src="/boring/birds.svg" alt="" />
             </div>
             <div className="px-wrap" data-parallax="0.06">
               <img className="land" src="/boring/hero-mid.svg" alt="" />
@@ -105,7 +97,7 @@ export default function Boring() {
               <img className="land" src="/boring/hero-ridge.svg" alt="" />
             </div>
             <div className="px-wrap" data-parallax="0.16">
-              <img className="land" src="/boring/hero-near.svg" alt="" />
+              <img className="land near" src="/boring/hero-near.svg" alt="" />
             </div>
             <div className="fog" />
           </div>
@@ -134,7 +126,7 @@ export default function Boring() {
               <p>
                 I&apos;m an AI engineer in the SF Bay Area. Northeastern CS, then
                 production work for Fortune 500s and county governments. These
-                days I&apos;m working as a software engineer — AI agents @
+                days I&apos;m a software engineer building AI agents @
                 LiveFlow, and building projects that solve problems for friends
                 and family.
               </p>
@@ -356,14 +348,14 @@ export default function Boring() {
 
         {/* ═══════════ CONNECT ═══════════ */}
         <section className="cta closer" id="connect">
-          <div className="seclabel" style={{ color: 'var(--rust)' }}>Say hi</div>
+          <div className="seclabel">Say hi</div>
           <div className="cta-grid">
             <div>
               <h4>Not job hunting, but <em>happy to connect</em>.</h4>
               <p>
-                I&apos;m not looking for a new role right now. I&apos;m still
-                always happy to chat about anything, so find me on LinkedIn
-                or send me an email.
+                I&apos;m not looking for a new role right now, but I&apos;m
+                always up for meeting new people. Find me on LinkedIn or drop
+                me an email.
               </p>
               <div className="cta-row">
                 <a className="mail-btn" href={LINKEDIN_URL} target="_blank" rel="noopener">
@@ -381,7 +373,7 @@ export default function Boring() {
             </div>
 
             <div className="cta-grid-cells">
-              <div className="cell"><div className="k">Status</div><div className="v">Not job hunting</div></div>
+              <div className="cell"><div className="k">Status</div><div className="v">Happily employed</div></div>
               <div className="cell"><div className="k">Location</div><div className="v">SF Bay Area</div></div>
               <div className="cell"><div className="k">Best way</div><div className="v">LinkedIn</div></div>
               <div className="cell"><div className="k">Reply within</div><div className="v">~24h</div></div>

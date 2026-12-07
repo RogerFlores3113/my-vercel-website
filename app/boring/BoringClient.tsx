@@ -163,7 +163,8 @@ export function BoringClient() {
       const railEl = document.querySelector('.rail') as HTMLElement | null
       const railH = railEl?.offsetHeight || 0
       const y = target.getBoundingClientRect().top + window.scrollY - railH - 12
-      window.scrollTo({ top: y, behavior: 'smooth' })
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      window.scrollTo({ top: y, behavior: reduce ? 'auto' : 'smooth' })
       history.replaceState(null, '', '#' + id)
     }
     document.addEventListener('click', handleClick)
