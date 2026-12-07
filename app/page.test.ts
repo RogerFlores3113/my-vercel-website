@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 
 // Mirrors the useEffect logic in page.tsx
 function resolvePhase(
@@ -15,10 +15,10 @@ function resolvePhase(
 }
 
 describe("page.tsx localStorage logic", () => {
-  let replaceSpy: ReturnType<typeof vi.fn>;
+  let replaceSpy: Mock<(url: string) => void>;
 
   beforeEach(() => {
-    replaceSpy = vi.fn();
+    replaceSpy = vi.fn<(url: string) => void>();
   });
 
   it("stored='game' → resolves to game phase", () => {

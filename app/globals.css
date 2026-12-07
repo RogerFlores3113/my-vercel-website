@@ -350,6 +350,564 @@ a {
 }
 
 /* ============================================
+   GAME UI — shared pixel primitives
+   Used by the welcome splash, game loader and the React overlays on top of the
+   Phaser game (GameOverlays.tsx). Art lives in /public/game/ui/ and is always
+   drawn at an integer scale (2x) with nearest-neighbour sampling.
+   Palette (on the panel's green interior #344e31):
+     cream text  #efe7d2  (~11:1)   gold  #ffd98a (~6.8:1)
+     mint links  #a8f0d4  (~7:1)    muted #c9d6b8 (~6:1)
+   ============================================ */
+
+/* Wood 9-slice panel: panel-wood.png is 96x96, corners (incl. leaves/bolts)
+   fit in 24px → slice 24, drawn at 2x = 48px border. The 2x frame rail is 34px;
+   the last 14px of the border is the panel's green interior. */
+.px-panel {
+  border: 48px solid transparent;
+  border-image: url(/game/ui/panel-wood.png) 24 fill / 48px / 0 repeat;
+  image-rendering: pixelated;
+  background: none;
+}
+
+/* Keycap 9-slice button: keycap.png is 32x32 with a transparent margin
+   (left 6, top 5, right 4, bottom 4). Slices 9 9 14 10 keep the rounded
+   corners and the 3D front; drawn at 2x and pushed out by the (2x) margin with
+   border-image-outset so the visible key lines up with the border box. */
+.px-key,
+.px-keycap {
+  border-style: solid;
+  border-color: transparent;
+  border-width: 8px 10px 20px 8px;
+  border-image: url(/game/ui/keycap.png) 9 9 14 10 fill / 18px 18px 28px 20px / 10px 8px 8px 12px stretch;
+  image-rendering: pixelated;
+  background: none;
+  color: #2b1a0e;
+  font-family: var(--font-pixel), var(--font-nunito), system-ui, sans-serif;
+  line-height: 1;
+}
+
+.px-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 16px;
+  padding: 6px 14px 4px 16px;
+  cursor: pointer;
+  text-decoration: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: filter 0.1s steps(2);
+}
+
+.px-key:hover {
+  filter: brightness(1.08) saturate(1.1);
+  transform: translateY(-2px);
+}
+
+.px-key:active {
+  transform: translateY(2px);
+  filter: brightness(0.94);
+}
+
+.px-key:focus-visible,
+.px-touch:focus-visible,
+.px-dock:focus-visible {
+  outline: 3px solid #ffd98a;
+  outline-offset: 4px;
+}
+
+/* Square icon key (close / pause): visible keycap 44x46 at 2x. */
+.px-key--icon {
+  width: 44px;
+  height: 46px;
+  padding: 0 0 0 2px;
+}
+
+/* Full-width menu key. */
+.px-key--wide {
+  display: flex;
+  width: 100%;
+  white-space: nowrap;
+  font-size: 18px;
+  padding: 9px 16px 7px 18px;
+}
+
+/* Non-interactive key hint (e.g. ESC). */
+.px-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 56px;
+  /* 19px Pixelify ≈ 12px cap height. */
+  font-size: 19px;
+  letter-spacing: 0.5px;
+  padding: 4px 6px 2px 8px;
+  vertical-align: middle;
+}
+
+/* ============================================
+   GAME OVERLAYS — sign modal, ESC menu, touch controls
+   ============================================ */
+
+@keyframes gm-fade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes gm-pop {
+  from { transform: translateY(8px); }
+  to   { transform: translateY(0); }
+}
+
+.gm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: linear-gradient(180deg, rgba(30, 22, 52, 0.62) 0%, rgba(10, 18, 14, 0.8) 100%);
+  animation: gm-fade 0.15s steps(3) both;
+}
+
+.gm-backdrop--menu {
+  z-index: 200;
+}
+
+.gm-modal,
+.gm-menu {
+  position: relative;
+  outline: none;
+  color: #efe7d2;
+  font-family: var(--font-nunito), "Trebuchet MS", system-ui, sans-serif;
+  animation: gm-pop 0.15s steps(3) both;
+}
+
+.gm-modal {
+  width: min(720px, 100%);
+  max-height: min(88vh, 920px);
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 4px;
+}
+
+/* Close key: inside the frame's green interior, top-right, vertically centred
+   on the title plank (plank centre ~73px below the padding edge at 3x). */
+.gm-close {
+  position: absolute;
+  top: 50px;
+  right: 0;
+  z-index: 2;
+}
+
+/* ESC menu: see .gm-banner--menu for its vertical position. */
+.gm-menu .gm-close {
+  right: 0;
+}
+
+/* Title plank (banner.png 96x48) hanging from the top rail: 3x (288x144) on
+   desktop, 2x on small screens. The art's bottom 4 rows are empty, hence the
+   negative bottom margin. The title sits on the lower plank (art rows 26-42),
+   clear of the flower and vines on the upper plank. */
+.gm-banner {
+  flex: none;
+  align-self: center;
+  width: 288px;
+  height: 144px;
+  margin-top: -30px;
+  margin-bottom: -12px;
+  /* Lower-plank centre is art row ~34.5 → 103px at 3x. */
+  padding-top: 62px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: url(/game/ui/banner.png) 0 0 / 288px 144px no-repeat;
+  image-rendering: pixelated;
+}
+
+.gm-title {
+  margin: 0;
+  max-width: 212px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  color: #2a1408;
+  white-space: nowrap;
+  text-align: center;
+}
+
+/* Scroll area wrapper: holds the fade + "scroll" hint shown while content is
+   cut off below (data-more is set by useMoreBelow in GameOverlays.tsx). */
+.gm-body-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.gm-more {
+  position: absolute;
+  left: 0;
+  right: 10px; /* keep the scrollbar uncovered */
+  bottom: 0;
+  height: 44px;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(52, 78, 49, 0) 0%, rgba(52, 78, 49, 0.85) 60%, #344e31 100%);
+  opacity: 0;
+  transition: opacity 0.15s steps(3);
+}
+
+.gm-body-wrap[data-more="true"] .gm-more {
+  opacity: 1;
+}
+
+/* Soft top edge once scrolled, so text doesn't cut hard against the plank. */
+.gm-body-wrap::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  right: 10px;
+  /* Solid under the plank's bottom edge, then a 24px fade, so a line scrolled
+     up under the plank fades out instead of being cut in half. */
+  height: 24px;
+  pointer-events: none;
+  background: linear-gradient(180deg, #344e31 0%, #344e31 30%, rgba(52, 78, 49, 0.6) 65%, rgba(52, 78, 49, 0) 100%);
+  opacity: 0;
+  transition: opacity 0.15s steps(3);
+}
+
+.gm-body-wrap[data-scrolled="true"]::before {
+  opacity: 1;
+}
+
+/* The "scroll" pill sits on the footer's dashed divider (9px below the
+   scroll area: 8px footer margin + half the 2px rule), never over text. */
+.gm-more-hint {
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  transform: translate(-50%, 50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 2px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: 0.5px;
+  color: #ffd98a;
+  background: #263a24;
+  box-shadow: 0 0 0 2px #1c2b18;
+}
+
+.gm-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  /* Comfortable measure: side padding keeps lines at <= 65ch. */
+  padding: 12px max(clamp(4px, 2vw, 24px), calc((100% - 65ch) / 2)) 4px;
+  font-size: clamp(15px, 1.15vw, 17px);
+  line-height: 1.7;
+  scrollbar-width: thin;
+  scrollbar-color: #d9a05b #263a24;
+  scrollbar-gutter: stable;
+  image-rendering: auto;
+}
+
+/* Fallback for engines without scrollbar-color (Chrome ignores these when the
+   standard properties above apply). Square pixel thumb on a dark track. */
+.gm-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.gm-body::-webkit-scrollbar-track {
+  background: #263a24;
+}
+
+.gm-body::-webkit-scrollbar-thumb {
+  background: #d9a05b;
+  border: 2px solid #263a24;
+  border-radius: 0;
+}
+
+.gm-p {
+  margin-top: 0;
+  margin-bottom: 14px;
+}
+
+.gm-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+  margin-bottom: 8px;
+  font-family: var(--font-pixel), monospace;
+  /* ~12px cap height, set apart from item headings by colour and caps. */
+  font-size: 18px;
+  line-height: 1.2;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #ffd98a;
+}
+
+.gm-eyebrow:first-child {
+  margin-top: 0;
+}
+
+/* Dotted pixel rule after the label. */
+.gm-eyebrow::after {
+  content: "";
+  flex: 1;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, rgba(255, 217, 138, 0.45) 0 4px, transparent 4px 8px);
+}
+
+.gm-strong {
+  color: #fff4dc;
+  font-weight: 800;
+}
+
+.gm-body a {
+  color: #a8f0d4;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  text-decoration-color: rgba(168, 240, 212, 0.45);
+}
+
+.gm-body a:hover {
+  color: #ffd98a;
+  text-decoration-color: currentColor;
+}
+
+.gm-body a:focus-visible,
+.gm-footer a:focus-visible,
+.splash-btn-secondary:focus-visible,
+.game-loader a:focus-visible {
+  outline: 2px solid #ffd98a;
+  outline-offset: 3px;
+}
+
+.gm-body a.gm-link-sm {
+  margin-left: 2px;
+  font-size: 0.8em;
+  font-weight: 700;
+}
+
+.gm-tags {
+  font-size: 0.78em;
+  letter-spacing: 0.2px;
+  color: #c9d6b8;
+}
+
+.gm-badge {
+  display: inline-block;
+  padding: 2px 6px 1px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 18px;
+  line-height: 1.1;
+  letter-spacing: 0.5px;
+  vertical-align: 1px;
+  color: #2b1a0e;
+  background: #d9a05b;
+  box-shadow: 0 0 0 2px #2b1a0e;
+}
+
+.gm-muted {
+  color: #c9d6b8;
+}
+
+/* Photo in a two-tone pixel frame (photo itself stays smooth). */
+.gm-photo {
+  display: block;
+  width: calc(100% - 16px);
+  max-width: 224px;
+  aspect-ratio: 4 / 5;
+  margin: 8px auto 22px;
+  object-fit: cover;
+  object-position: center top;
+  image-rendering: auto;
+  border: 4px solid #2b1a0e;
+  box-shadow: 0 0 0 4px #d9a05b, 0 0 0 8px #2b1a0e;
+}
+
+.gm-footer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 8px;
+  padding: 14px clamp(4px, 2vw, 24px) 2px;
+  background: repeating-linear-gradient(90deg, rgba(255, 217, 138, 0.4) 0 4px, transparent 4px 8px) top / 100% 2px no-repeat;
+  font-size: 14px;
+  color: #c9d6b8;
+}
+
+.gm-footer a {
+  color: #ffd98a;
+  font-family: var(--font-pixel), var(--font-nunito), sans-serif;
+  /* ~12px cap height. */
+  font-size: 19px;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+  text-decoration-color: rgba(255, 217, 138, 0.4);
+}
+
+.gm-footer a:hover {
+  color: #fff4dc;
+  text-decoration-color: currentColor;
+}
+
+.gm-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-pixel), monospace;
+  /* Same ~12px cap height as the footer link. */
+  font-size: 19px;
+}
+
+/* ESC menu */
+.gm-menu {
+  width: min(384px, 100%);
+  padding: 6px 10px 12px;
+  text-align: center;
+}
+
+/* "Paused" on the same hanging plank as the modals, at 2x (192x96; the
+   lower-plank centre is ~69px down). */
+.gm-banner--menu {
+  width: 192px;
+  height: 96px;
+  margin: -28px auto 14px;
+  padding-top: 42px;
+  background-size: 192px 96px;
+}
+
+.gm-banner--menu .gm-title {
+  max-width: 140px;
+  font-size: 22px;
+}
+
+/* Close key level with the plank. */
+.gm-menu .gm-close {
+  top: 24px;
+}
+
+.gm-menu-items {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Touch controls: stone buttons (touch-button.png 48x48 at 2x; the visible
+   stone is 34x33 → 68x66 CSS, offset past the transparent margin). */
+.gm-touch {
+  position: fixed;
+  /* Clear of the iPhone home indicator; at least 10px extra when the browser
+     reports no inset. */
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), 10px) + 16px);
+  z-index: 60;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+
+.gm-touch--left  { left: 16px; }
+.gm-touch--right { right: 16px; gap: 22px; }
+
+.px-touch {
+  width: 68px;
+  height: 66px;
+  padding: 0 0 4px;
+  border: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: url(/game/ui/touch-button.png) -14px -16px / 96px 96px no-repeat;
+  image-rendering: pixelated;
+  color: #2b211c;
+  font-family: var(--font-pixel), monospace;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.px-touch:active {
+  transform: translateY(2px);
+  filter: brightness(0.85);
+}
+
+/* Jump: same stone, warmed to read as the primary action. */
+.px-touch--jump {
+  filter: sepia(0.55) saturate(1.5) brightness(1.05);
+  font-size: 16px;
+}
+
+.px-touch--jump:active {
+  filter: sepia(0.55) saturate(1.5) brightness(0.88);
+}
+
+/* Contact dock: landscape phones only, centred between the two button
+   clusters (the in-world stone row is below the view there). 32px badges at
+   2x, like the in-world badges. */
+.gm-touch--dock {
+  display: none;
+  left: 50%;
+  transform: translateX(-50%);
+  gap: 12px;
+  /* A dark, see-through strip with notched pixel corners, so the badges read
+     as a HUD bar rather than floating over the scenery when the camera rises. */
+  padding: 2px 10px;
+  background: rgba(34, 24, 15, 0.5);
+  box-shadow: inset 0 0 0 2px rgba(34, 24, 15, 0.55);
+  clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px),
+                     calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
+}
+
+@media (orientation: landscape) and (max-height: 499px) {
+  .gm-touch--dock { display: flex; }
+}
+
+.px-dock {
+  display: block;
+  width: 64px;
+  height: 64px;
+  background: no-repeat center / 64px 64px;
+  image-rendering: pixelated;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.px-dock:active { transform: translateY(2px); filter: brightness(0.85); }
+.px-dock--linkedin { background-image: url(/game/ui/badge-linkedin-32.png); }
+.px-dock--github   { background-image: url(/game/ui/badge-github-32.png); }
+.px-dock--email    { background-image: url(/game/ui/badge-email-32.png); }
+
+.gm-pause {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: 12px;
+  z-index: 60;
+  touch-action: none;
+}
+
+/* ============================================
    GAME LOADER
    ============================================ */
 
@@ -361,45 +919,42 @@ a {
   align-items: center;
   justify-content: center;
   gap: 16px;
-  background: #1a2e1a;
-  color: #4a7c3f;
-  font-family: monospace;
-  font-size: 13px;
+  background: linear-gradient(180deg, #221d3a 0%, #2b2a44 45%, #15231a 100%);
+  color: #ffd98a;
+  font-family: var(--font-pixel), monospace;
+  font-size: 16px;
   z-index: 10;
 }
 
 .game-loader--error {
-  color: #ff6b6b;
+  color: #ffb4a3;
 }
 
 .game-loader--error a {
-  color: #ff6b6b;
+  color: #ffd98a;
   text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
 }
 
-/* 8×8 pixel spinner using box-shadow — no images */
+/* Pixel spinner using box-shadow (colour = currentColor) — no images */
 .pixel-spinner {
   width: 8px;
   height: 8px;
-  background: #4a7c3f;
-  box-shadow:
-    16px 0    #4a7c3f,
-    8px  -8px #4a7c3f,
-    -8px -8px #4a7c3f,
-    -16px 0   #4a7c3f,
-    -8px  8px #4a7c3f,
-    8px   8px #4a7c3f;
-  animation: pixel-spin 0.8s steps(6) infinite;
+  color: #ffd98a;
+  background: currentColor;
+  box-shadow: 16px 0, 8px -8px, -8px -8px, -16px 0, -8px 8px, 8px 8px;
+  animation: pixel-spin 0.8s step-end infinite;
 }
 
 @keyframes pixel-spin {
-  0%   { box-shadow: 16px 0 #4a7c3f, 8px -8px #4a7c3f, -8px -8px #4a7c3f, -16px 0 #4a7c3f, -8px 8px #4a7c3f, 8px 8px #4a7c3f; }
-  17%  { box-shadow: 8px -8px #4a7c3f, -8px -8px #4a7c3f, -16px 0 #4a7c3f, -8px 8px #4a7c3f, 8px 8px #4a7c3f, 16px 0 #4a7c3f; }
-  33%  { box-shadow: -8px -8px #4a7c3f, -16px 0 #4a7c3f, -8px 8px #4a7c3f, 8px 8px #4a7c3f, 16px 0 #4a7c3f, 8px -8px #4a7c3f; }
-  50%  { box-shadow: -16px 0 #4a7c3f, -8px 8px #4a7c3f, 8px 8px #4a7c3f, 16px 0 #4a7c3f, 8px -8px #4a7c3f, -8px -8px #4a7c3f; }
-  67%  { box-shadow: -8px 8px #4a7c3f, 8px 8px #4a7c3f, 16px 0 #4a7c3f, 8px -8px #4a7c3f, -8px -8px #4a7c3f, -16px 0 #4a7c3f; }
-  83%  { box-shadow: 8px 8px #4a7c3f, 16px 0 #4a7c3f, 8px -8px #4a7c3f, -8px -8px #4a7c3f, -16px 0 #4a7c3f, -8px 8px #4a7c3f; }
-  100% { box-shadow: 16px 0 #4a7c3f, 8px -8px #4a7c3f, -8px -8px #4a7c3f, -16px 0 #4a7c3f, -8px 8px #4a7c3f, 8px 8px #4a7c3f; }
+  0%   { box-shadow: 16px 0, 8px -8px, -8px -8px, -16px 0, -8px 8px, 8px 8px; }
+  17%  { box-shadow: 8px -8px, -8px -8px, -16px 0, -8px 8px, 8px 8px, 16px 0; }
+  33%  { box-shadow: -8px -8px, -16px 0, -8px 8px, 8px 8px, 16px 0, 8px -8px; }
+  50%  { box-shadow: -16px 0, -8px 8px, 8px 8px, 16px 0, 8px -8px, -8px -8px; }
+  67%  { box-shadow: -8px 8px, 8px 8px, 16px 0, 8px -8px, -8px -8px, -16px 0; }
+  83%  { box-shadow: 8px 8px, 16px 0, 8px -8px, -8px -8px, -16px 0, -8px 8px; }
+  100% { box-shadow: 16px 0, 8px -8px, -8px -8px, -16px 0, -8px 8px, 8px 8px; }
 }
 
 /* ============================================
@@ -410,104 +965,276 @@ a {
   border: none;
   padding: 0;
   background: transparent;
+  overflow: visible;
   /* Center in viewport — override UA default absolute positioning */
   position: fixed;
   inset: 0;
   margin: auto;
   width: fit-content;
   height: fit-content;
-  max-width: 90vw;
-  max-height: 90vh;
+  max-width: 94vw;
+  max-height: 94vh;
 }
 
+/* Dim dawn backdrop: the scene's far sky at an integer scale, under a dusk wash. */
 .welcome-splash::backdrop {
-  background: rgba(10, 30, 16, 0.92);
+  background:
+    linear-gradient(180deg, rgba(24, 18, 44, 0.55) 0%, rgba(24, 18, 44, 0.35) 40%, rgba(8, 18, 12, 0.88) 100%),
+    url(/game/bg/sky-mountains.png) center center / 1536px 864px no-repeat,
+    #1c2030;
+  image-rendering: pixelated;
+}
+
+@media (min-width: 1537px), (min-height: 865px) {
+  .welcome-splash::backdrop {
+    background-size: auto, 1920px 1080px, auto;
+  }
+}
+
+@media (min-width: 1921px), (min-height: 1081px) {
+  .welcome-splash::backdrop {
+    background-size: auto, 2688px 1512px, auto;
+  }
 }
 
 .splash-modal {
-  background: #131f14;
-  border: 1px solid #2d4a1e;
-  border-radius: 16px;
-  padding: 44px 52px;
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  width: clamp(280px, 90vw, 400px);
-  font-family: var(--font-geist-sans), system-ui, sans-serif;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  width: clamp(300px, 92vw, 440px);
+  padding: 10px 16px 10px;
+  color: #efe7d2;
+  font-family: var(--font-nunito), system-ui, sans-serif;
+  filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.55));
 }
 
 .splash-portrait {
-  width: 100px;
-  height: 100px;
-  border-radius: 50%;
+  width: 112px;
+  height: 112px;
   object-fit: cover;
   object-position: center top;
-  border: 2px solid #2d4a1e;
-  margin-bottom: 6px;
+  image-rendering: auto;
+  border: 4px solid #2b1a0e;
+  box-shadow: 0 0 0 4px #d9a05b, 0 0 0 8px #2b1a0e;
+  margin: 8px 0 14px;
 }
 
 .splash-heading {
-  font-size: clamp(22px, 5vw, 28px);
-  font-weight: 600;
-  color: #e8e6e1;
   margin: 0;
+  font-family: var(--font-pixel), monospace;
+  font-size: clamp(26px, 7vw, 34px);
+  font-weight: 600;
+  line-height: 1.1;
   text-align: center;
-  letter-spacing: -0.3px;
+  color: #ffd98a;
+  text-shadow: 0 3px 0 #1c2b18;
 }
 
 .splash-sub {
-  font-size: clamp(13px, 3vw, 15px);
-  color: #5dcaa5;
   margin: 0;
+  text-wrap: balance;
+  font-size: clamp(15px, 3.6vw, 17px);
   text-align: center;
+  color: #bfe9d4;
 }
 
 .splash-actions {
   display: flex;
-  gap: 14px;
+  gap: 18px 22px;
   align-items: center;
-  margin-top: 16px;
+  margin-top: 18px;
   flex-wrap: wrap;
   justify-content: center;
 }
 
 .splash-btn-primary {
-  background: #0f6e56;
-  border: none;
-  border-radius: 8px;
-  color: #ffffff;
-  font-family: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  padding: 11px 30px;
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.1s ease;
+  font-size: 20px;
+  padding: 8px 26px 6px 28px;
+  /* Gentle 2-frame idle bob so the key reads as "press me". */
+  animation: splash-bob 2.4s steps(1, end) 1.2s infinite;
 }
 
-.splash-btn-primary:hover {
-  background: #0d5c47;
-  transform: translateY(-1px);
+/* Not on :focus-visible: showModal() focuses Enter on open, which would
+   stop the bob before anyone sees it. */
+.splash-btn-primary:hover,
+.splash-btn-primary:active {
+  animation: none;
+}
+
+@keyframes splash-bob {
+  0%   { transform: translateY(0); }
+  70%  { transform: translateY(-2px); }
+  85%  { transform: translateY(0); }
+}
+
+/* Red panda peeking over the top rail, centred on the top edge, at 3x.
+   Frames are 68x68 look_around sprites (204x204 at 3x), cropped to art cols
+   31-51, rows 19-34 (63x48): just the head in all three frames. It
+   sits behind the panel (.splash-modal is z-index 1); the rail's top edge is
+   12px into the panel, so the whole crop (ears to nose) shows above it.
+   Base frame east_004 (front face); an idle loop flicks to east_005 (ears
+   twitch) twice every few seconds; east_006 (turns to glance right) shows
+   while Enter is hovered or focused. */
+.splash-panda {
+  position: absolute;
+  z-index: 0;
+  top: -36px;
+  left: 50%;
+  width: 63px;
+  height: 48px;
+  margin-left: -32px;
+  background: url(/game/panda/look_around/east_004.png) -93px -57px / 204px 204px no-repeat;
+  image-rendering: pixelated;
+  pointer-events: none;
+  animation:
+    splash-peek 0.4s steps(4, end) 0.6s both,
+    splash-twitch 3.6s steps(1, end) 2.4s infinite;
+}
+
+/* Preloads the other two frames so the first swap doesn't flash. */
+.splash-panda::before {
+  content: "";
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  background: url(/game/panda/look_around/east_005.png), url(/game/panda/look_around/east_006.png);
+}
+
+.welcome-splash[data-look="true"] .splash-panda {
+  background-image: url(/game/panda/look_around/east_006.png);
+  animation: splash-peek 0.4s steps(4, end) 0.6s both;
+}
+
+@keyframes splash-peek {
+  from { transform: translateY(48px); }
+  to   { transform: translateY(0); }
+}
+
+/* Two quick ear flicks, then a long rest. */
+@keyframes splash-twitch {
+  0%   { background-image: url(/game/panda/look_around/east_005.png); }
+  5%   { background-image: url(/game/panda/look_around/east_004.png); }
+  9%   { background-image: url(/game/panda/look_around/east_005.png); }
+  14%  { background-image: url(/game/panda/look_around/east_004.png); }
+  100% { background-image: url(/game/panda/look_around/east_004.png); }
 }
 
 .splash-btn-secondary {
-  color: #5dcaa5;
-  font-size: 14px;
-  text-decoration: none;
-  transition: color 0.15s ease;
+  color: #ffd98a;
+  font-family: var(--font-pixel), var(--font-nunito), sans-serif;
+  font-size: 16px;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+  text-decoration-color: rgba(255, 217, 138, 0.4);
 }
 
 .splash-btn-secondary:hover {
-  color: #9fe1cb;
+  color: #fff4dc;
+  text-decoration-color: currentColor;
 }
 
 @media (max-width: 360px) {
-  .splash-modal {
-    padding: 28px 24px;
-  }
   .splash-actions {
     flex-direction: column;
     gap: 12px;
+  }
+}
+
+/* Small screens: keep the 2x frame but tighten the inside. */
+@media (max-width: 520px) {
+  .gm-backdrop { padding: 8px; }
+  .gm-modal { padding: 0 0 2px; max-height: 92vh; }
+  .gm-body { padding-left: 2px; padding-right: 2px; }
+  .gm-footer { padding-left: 2px; padding-right: 2px; }
+  /* 2x title plank (192x96); lower-plank centre at 69px. */
+  .gm-banner {
+    width: 192px;
+    height: 96px;
+    margin-top: -22px;
+    margin-bottom: -8px;
+    padding-top: 42px;
+    background-size: 192px 96px;
+  }
+  .gm-title { max-width: 140px; font-size: 20px; }
+  /* Pause menu: the .gm-banner rule above would pull "Continue" up under the
+     plank (-8px); keep ~8 art px (16px+) of air like on desktop. */
+  .gm-banner.gm-banner--menu { margin-bottom: 10px; }
+  /* Close key inside the frame, centred on the 2x plank (centre ~47px). */
+  .gm-modal .gm-close { top: 24px; right: 4px; }
+}
+
+/* Phones: narrower side rails so the text column is ~310px at 390px wide.
+   The 2x frame art keeps its 48px image width (crisp) but the layout border is
+   only 26px; the image is pushed 8px outward so the rail's inner edge lands on
+   the padding edge and the green interior paints under the content. */
+@media (max-width: 420px) {
+  .gm-modal {
+    border-left-width: 26px;
+    border-right-width: 26px;
+    border-image-outset: 0 8px;
+  }
+  .gm-body { padding-left: 6px; padding-right: 6px; }
+  .gm-footer { padding-left: 6px; padding-right: 6px; }
+  .gm-modal .gm-close { right: 12px; }
+  /* Same narrow rails for the pause menu, so the 2x plank (160px of wood)
+     and the close key fit side by side. */
+  .gm-menu {
+    border-left-width: 26px;
+    border-right-width: 26px;
+    border-image-outset: 0 8px;
+  }
+}
+
+/* Narrow phones: cap the landing photo so the bio starts above the fold
+   (keeps 4:5 and the pixel frame; 30vh ≈ 222px tall at 740). */
+@media (max-width: 399px) {
+  .gm-photo {
+    width: auto;
+    height: min(30vh, 280px);
+    max-width: none;
+  }
+}
+
+@media (max-width: 379px) {
+  .px-key--wide {
+    font-size: 16px;
+    letter-spacing: -0.25px;
+    padding-left: 12px;
+    padding-right: 10px;
+  }
+}
+
+/* ============================================
+   REDUCED MOTION
+   ============================================ */
+
+@media (prefers-reduced-motion: reduce) {
+  .gm-backdrop,
+  .gm-modal,
+  .gm-menu {
+    animation: none;
+  }
+  .px-key,
+  .px-key:hover,
+  .px-key:active,
+  .px-touch:active {
+    transition: none;
+    transform: none;
+  }
+  .pixel-spinner,
+  .splash-btn-primary,
+  .splash-panda,
+  .welcome-splash[data-look="true"] .splash-panda {
+    animation: none;
+    background-image: url(/game/panda/look_around/east_004.png);
+  }
+  .gm-more,
+  .gm-body-wrap::before {
+    transition: none;
   }
 }

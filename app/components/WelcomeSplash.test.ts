@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 
 // Mirrors the handler logic in WelcomeSplash.tsx
 function makeHandlers(
@@ -18,12 +18,12 @@ function makeHandlers(
 }
 
 describe("WelcomeSplash handler logic", () => {
-  let setItemSpy: ReturnType<typeof vi.fn>;
-  let onEnterSpy: ReturnType<typeof vi.fn>;
+  let setItemSpy: Mock<(key: string, value: string) => void>;
+  let onEnterSpy: Mock<() => void>;
 
   beforeEach(() => {
-    setItemSpy = vi.fn();
-    onEnterSpy = vi.fn();
+    setItemSpy = vi.fn<(key: string, value: string) => void>();
+    onEnterSpy = vi.fn<() => void>();
   });
 
   it("Enter button → sets localStorage='game' and calls onEnter()", () => {
