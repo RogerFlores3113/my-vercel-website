@@ -17,8 +17,14 @@ const semitones = (f: number) => Math.round(12 * Math.log2(f / PEG_BASE_HZ));
 describe("sfx: peg pitch", () => {
   it("starts on the base note and climbs a major pentatonic scale", () => {
     expect(pegPitch(0)).toBeCloseTo(PEG_BASE_HZ, 6);
-    const steps = Array.from({ length: 11 }, (_, n) => semitones(pegPitch(n)));
-    expect(steps).toEqual([0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24]);
+    const steps = Array.from({ length: 15 }, (_, n) => semitones(pegPitch(n)));
+    expect(steps).toEqual([0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 33]);
+  });
+
+  it("gives 15 distinct notes from C4 up to A6", () => {
+    expect(PEG_BASE_HZ).toBeCloseTo(261.63, 2);
+    expect(new Set(Array.from({ length: 30 }, (_, n) => pegPitch(n))).size).toBe(15);
+    expect(pegPitch(PEG_MAX_STEP)).toBeCloseTo(1760, 0);
   });
 
   it("rises with every hit until the cap, then holds", () => {
@@ -84,6 +90,7 @@ describe("sfx: voice gate", () => {
 describe("sfx: without Web Audio", () => {
   it("plays nothing and never throws (SSR / node)", () => {
     expect(() => play("peg", { n: 3 })).not.toThrow();
+    expect(play("rehit", { n: 3 })).toBe(false);
     expect(() => play("win")).not.toThrow();
     expect(() => setMuted(true)).not.toThrow();
     expect(isMuted()).toBe(true);

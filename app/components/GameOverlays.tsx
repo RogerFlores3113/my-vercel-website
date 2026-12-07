@@ -7,7 +7,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import { GITHUB_URL, LINKEDIN_URL, githubRepo } from "@/app/lib/socialLinks";
 import type { PegglePanel, PeggleAction } from "./peggle/PeggleScene";
 import { rasterPixelText, PIXEL_FONT_FALLBACK, TR } from "./pixelText";
-import { play as sfx } from "./sfx";
+import { play as sfx, toggleMuted } from "./sfx";
 
 // ─── Keyboard handling shared by Modal and EscMenu ─────────────────────────────
 // While an overlay is open it owns the keyboard:
@@ -18,6 +18,7 @@ import { play as sfx } from "./sfx";
 //    after the modal closed, or keep the menu open), and Enter/arrows don't move
 //    the panda or reopen a sign behind the overlay. Default actions (Enter/Space
 //    on a focused button or link, Tab, scrolling) are unaffected.
+//  - M still toggles sound (the page's own M handler never sees the key).
 //  - Focus moves into the dialog on open (off the canvas), Tab is trapped inside
 //    it, and focus goes back to whatever had it before on close.
 function useOverlayKeys(ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
@@ -32,6 +33,10 @@ function useOverlayKeys(ref: React.RefObject<HTMLElement | null>, onClose: () =>
       if (e.key === "Escape") {
         e.preventDefault();
         close();
+        return;
+      }
+      if ((e.key === "m" || e.key === "M") && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        toggleMuted();
         return;
       }
       if (e.key === "Tab" && el) {
@@ -283,7 +288,9 @@ export function ModalContent({ id }: { id: string }) {
 }
 
 // ─── ESC menu overlay ──────────────────────────────────────────────────────────
-export function EscMenu({ onClose }: { onClose: () => void }) {
+export function EscMenu({ onClose, muted, onToggleMute }: {
+  onClose: () => void; muted: boolean; onToggleMute: () => void;
+}) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useOverlayKeys(dialogRef, onClose);
   return (
@@ -308,6 +315,14 @@ export function EscMenu({ onClose }: { onClose: () => void }) {
               the two never read as the same word. */}
           <button onClick={onClose} className="px-key px-key--wide">
             Continue
+          </button>
+          <button
+            onClick={onToggleMute}
+            role="switch" aria-checked={!muted} title="Sound on/off (M)"
+            className="px-key px-key--wide"
+          >
+            <PixelSpeaker muted={muted} />
+            Sound: {muted ? "Off" : "On"}
           </button>
           <a
             href="/rflores_resume.pdf"
@@ -502,7 +517,8 @@ export function MuteButton({ muted, onToggle, touch, room }: {
   }, []);
   const under = touch && room && narrow;
   const style: React.CSSProperties = {
-    position: "fixed", zIndex: 60, touchAction: "manipulation",
+    // Above the Coconut Toss panel backdrop (200): sound is what a player wants off on the win or lose screen.
+    position: "fixed", zIndex: 210, touchAction: "manipulation",
     top: `calc(${under ? 68 : 12}px + env(safe-area-inset-top, 0px))`,
     right: touch && !under ? 66 : 12,
   };

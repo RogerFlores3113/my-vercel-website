@@ -40,6 +40,12 @@ export type PeggleDeps = {
   backFromLeft: boolean;
   /** True while a React overlay (pause menu, panel) is open: the board freezes. */
   isUiOpen: () => boolean;
+  /**
+   * True while the game is paused (the ESC menu or a modal is up, not a
+   * Coconut Toss panel): the scene clock and tweens stop, so pops, sounds and
+   * the end-of-shot panel wait for it to close.
+   */
+  isPaused?: () => boolean;
 };
 
 const G = "/game/peggle";
@@ -478,6 +484,10 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     }
 
     create() {
+      // A restart (resize, next board) starts unfrozen.
+      this.frozen = false;
+      this.time.paused = false;
+      this.tweens.resumeAll();
       this.buildPandaTextures();
       this.touchUi = isTouchLike();
       this.bgLayer = this.add.layer();
@@ -534,7 +544,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
       const onAction = (e: Event) => this.onAction((e as CustomEvent<{ action: PeggleAction }>).detail?.action);
       window.addEventListener("peggle-action", onAction);
+      this.game.events.on(Phaser.Core.Events.PRE_STEP, this.syncFrozen, this);
       const cleanup = () => {
+        this.game.events.off(Phaser.Core.Events.PRE_STEP, this.syncFrozen, this);
         window.removeEventListener("peggle-action", onAction);
         this.scale.off("resize", this.onResize, this);
         window.clearTimeout(this.resizeTimer);
@@ -1260,7 +1272,21 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private dbgHoldZoom = false;
     private dbgHeld = false;
 
+    // Paused (ESC menu or a modal): freeze the scene clock and its tweens, so
+    // the end-of-shot pop chain, its sounds and the panel after it all wait.
+    // Never mid-transition, which must finish to leave the scene. Checked on
+    // the game's pre-step, before the clock fires this frame's delayed calls.
+    private frozen = false;
+    private syncFrozen() {
+      const paused = !this.transitioning && (deps.isPaused?.() ?? false);
+      if (paused === this.frozen) return;
+      this.frozen = paused;
+      this.time.paused = paused;
+      if (paused) this.tweens.pauseAll(); else this.tweens.resumeAll();
+    }
+
     update(_time: number, delta: number) {
+      this.syncFrozen();
       if (this.transitioning) return;
       if (this.dbgHeld) return;
       if (deps.isUiOpen()) { this.guide.clear(); this.ghost.setVisible(false); return; }
@@ -1313,7 +1339,11 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         case "hit": {
           const o = this.pegById.get(e.peg.id);
           if (o && !o.lit && !o.popped) this.light(o, e.ball);
-          else if (o && o.lit && e.speed > 60) this.tweens.add({ targets: o.img, scale: 1.12, duration: 50, yoyo: true });
+          else if (o && o.lit && e.speed > 60) {
+            // A duller tick for a peg that is already lit, at the shot's current pitch.
+            sfx("rehit", { n: Math.max(0, this.shotHits - 1) });
+            this.tweens.add({ targets: o.img, scale: 1.12, duration: 50, yoyo: true });
+          }
           break;
         }
         case "caught": {
@@ -1352,7 +1382,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     private light(o: PegObj, ball: Ball) {
       o.lit = true;
-      sfx("peg", { n: this.shotHits++ });
+      // The climb only moves on when the note was heard (the voice gate may drop one).
+      if (sfx("peg", { n: this.shotHits })) this.shotHits++;
       o.litOrder = ++this.litSeq;
       const mult = this.multiplier();
       o.points = PEG_POINTS[o.kind] * mult;

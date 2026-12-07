@@ -12,22 +12,27 @@ export type SfxName =
   // Rooms
   | "jump" | "land" | "sign" | "whoosh" | "tick"
   // Coconut Toss
-  | "launch" | "peg" | "clear" | "catch" | "pot" | "zoom" | "win" | "lose";
+  | "launch" | "peg" | "rehit" | "clear" | "catch" | "pot" | "zoom" | "win" | "lose";
 
 /** Per-call details: `n` the peg hit's index in the shot, `i` a pop's index, `level` a pot's size (0-2). */
 export type SfxOpts = { n?: number; i?: number; level?: number };
 
 export const MUTE_KEY = "sfx-muted";
-export const MASTER_VOLUME = 0.3;
+/**
+ * Master level. Rendered offline, the loudest pile-up (a festival: zoom, win,
+ * pegs, the big pot, a catch, a launch and a land together) peaks near
+ * -10 dBFS and a 20-peg cascade near -15, so nothing clips.
+ */
+export const MASTER_VOLUME = 0.8;
 
 // ─── Pure helpers (unit tested) ─────────────────────────────────────────────
 
 /** Major pentatonic steps, in semitones from the root. */
 const PENTATONIC = [0, 2, 4, 7, 9];
-/** The first peg of a shot (G4); each new peg in the same shot climbs one step. */
-export const PEG_BASE_HZ = 392;
-/** The climb stops here (two octaves and a step up, ~1.76 kHz), so long shots stay soft. */
-export const PEG_MAX_STEP = 11;
+/** The first peg of a shot (C4); each new peg in the same shot climbs one step. */
+export const PEG_BASE_HZ = 261.63;
+/** The climb stops here (15 notes, C4 up to A6 ~1.76 kHz), so long shots stay soft. */
+export const PEG_MAX_STEP = 14;
 
 /** Pitch of the `n`th peg hit in a shot (0 = first), on a rising major pentatonic scale. */
 export function pegPitch(n: number): number {
@@ -80,7 +85,7 @@ let muted = false;
 let started = false;
 const subs = new Set<(muted: boolean) => void>();
 const gate = new VoiceGate(10, {
-  peg: 0.03, clear: 0.025, tick: 0.05, land: 0.15, jump: 0.08, whoosh: 0.2,
+  peg: 0.03, rehit: 0.05, clear: 0.025, tick: 0.05, land: 0.15, jump: 0.08, whoosh: 0.2,
   catch: 0.3, pot: 0.15, zoom: 1.2, win: 1, lose: 1,
 });
 const devLog: string[] = [];
@@ -107,13 +112,22 @@ function createContext(): AudioContext | null {
   return ctx;
 }
 
-/** Called from a user gesture: create or resume the context. */
+/**
+ * Called from a user gesture: create or resume the context. Mobile browsers
+ * only count touchend / pointerup / click as activation (not touchstart), so
+ * all of them are listened to; a context made on a non-activating event stays
+ * suspended until the next one resumes it. Sounds only play once it runs.
+ */
 function unlock() {
   const c = createContext();
   if (!c) return;
   unlocked = true;
-  if (c.state === "suspended") c.resume().catch(() => { /* still blocked; try on the next gesture */ });
+  // "suspended", or iOS's "interrupted" after a call: try again on every gesture.
+  if (c.state !== "running" && c.state !== "closed")
+    c.resume().catch(() => { /* still blocked; try on the next gesture */ });
 }
+
+const UNLOCK_EVENTS = ["pointerdown", "pointerup", "touchstart", "touchend", "click", "keydown"] as const;
 
 /**
  * Sets up the gesture listeners (once) and the dev hook. Safe to call from
@@ -123,7 +137,7 @@ export function initSfx(): void {
   if (!hasWindow() || started) return;
   started = true;
   muted = readMuted(store());
-  for (const ev of ["pointerdown", "keydown", "touchstart"] as const)
+  for (const ev of UNLOCK_EVENTS)
     window.addEventListener(ev, unlock, { capture: true, passive: true });
   if (process.env.NODE_ENV !== "production") {
     (window as unknown as { __sfx?: unknown }).__sfx = { log: devLog, muted: () => muted };
@@ -135,11 +149,12 @@ export function isMuted(): boolean { return muted; }
 export function setMuted(m: boolean): void {
   muted = m;
   writeMuted(store(), m);
-  // Silence at once, including anything still ringing.
+  // Silence anything still ringing, with a 15 ms fade so it doesn't click.
   if (ctx && master) {
     const t = ctx.currentTime;
     master.gain.cancelScheduledValues(t);
-    master.gain.setValueAtTime(m ? 0 : MASTER_VOLUME, t);
+    master.gain.setValueAtTime(master.gain.value, t);
+    master.gain.setTargetAtTime(m ? 0 : MASTER_VOLUME, t, 0.015);
   }
   for (const fn of subs) fn(m);
 }
@@ -222,10 +237,11 @@ const RECIPES: Record<SfxName, Recipe> = {
   jump: { dur: 0.14, play: (c, out, t) => {
     tone(c, out, t, { type: "triangle", f0: 300, f1: 560, dur: 0.13, vol: 0.2, attack: 0.01 });
   } },
-  // A very soft thud on landing.
+  // A soft thud on landing, with a mid-range tap so small speakers hear it.
   land: { dur: 0.12, play: (c, out, t) => {
-    tone(c, out, t, { f0: 150, f1: 62, dur: 0.11, vol: 0.28 });
-    noise(c, out, t, { dur: 0.06, vol: 0.06, filter: "lowpass", f0: 420 });
+    tone(c, out, t, { f0: 150, f1: 62, dur: 0.11, vol: 0.16 });
+    tone(c, out, t, { type: "triangle", f0: 320, f1: 170, dur: 0.07, vol: 0.2 });
+    noise(c, out, t, { dur: 0.035, vol: 0.28, filter: "bandpass", f0: 520, q: 1.5, attack: 0.003 });
   } },
   // Two gentle knocks on wood, then a little chime.
   sign: { dur: 0.8, play: (c, out, t) => {
@@ -238,28 +254,39 @@ const RECIPES: Record<SfxName, Recipe> = {
   } },
   // A soft whoosh: filtered noise swelling up and away.
   whoosh: { dur: 0.42, play: (c, out, t) => {
-    noise(c, out, t, { dur: 0.4, vol: 0.16, filter: "bandpass", f0: 320, f1: 1500, f2: 520, q: 1.2, attack: 0.14 });
+    noise(c, out, t, { dur: 0.4, vol: 0.45, filter: "bandpass", f0: 320, f1: 1500, f2: 520, q: 1.2, attack: 0.14 });
   } },
   // A small tick.
   tick: { dur: 0.05, play: (c, out, t) => {
-    tone(c, out, t, { type: "triangle", f0: 1700, f1: 1400, dur: 0.035, vol: 0.09 });
-    noise(c, out, t, { dur: 0.018, vol: 0.04, filter: "highpass", f0: 3000 });
+    tone(c, out, t, { type: "triangle", f0: 1700, f1: 1400, dur: 0.035, vol: 0.2 });
+    noise(c, out, t, { dur: 0.018, vol: 0.08, filter: "highpass", f0: 3000 });
   } },
   // Coconut Toss: the barrel's pop / thunk.
+  // A low sine for weight, plus a mid-range pop and an octave triangle so the
+  // cannon still speaks on phone and laptop speakers.
   launch: { dur: 0.14, play: (c, out, t) => {
-    tone(c, out, t, { f0: 190, f1: 70, dur: 0.12, vol: 0.32 });
-    noise(c, out, t, { dur: 0.05, vol: 0.1, filter: "bandpass", f0: 1300, f1: 400, q: 1.5 });
+    tone(c, out, t, { f0: 190, f1: 70, dur: 0.12, vol: 0.22 });
+    tone(c, out, t, { type: "triangle", f0: 380, f1: 150, dur: 0.09, vol: 0.2 });
+    noise(c, out, t, { dur: 0.03, vol: 0.3, filter: "bandpass", f0: 900, q: 1.5, attack: 0.002 });
+    noise(c, out, t, { dur: 0.05, vol: 0.08, filter: "bandpass", f0: 1300, f1: 400, q: 1.5 });
   } },
   // A bright plink, one pentatonic step higher for each new peg in the shot.
   peg: { dur: 0.24, play: (c, out, t, o) => {
     const f = pegPitch(o.n ?? 0);
     tone(c, out, t, { f0: f, dur: 0.22, vol: 0.13, attack: 0.003 });
-    tone(c, out, t, { type: "triangle", f0: f * 2, dur: 0.07, vol: 0.03, attack: 0.002 });
+    tone(c, out, t, { type: "triangle", f0: f * 2, dur: 0.07, vol: 0.05, attack: 0.002 });
+  } },
+  // A ball touching a peg that is already lit: a duller, shorter tick at the
+  // shot's current pitch, an octave down.
+  rehit: { dur: 0.05, play: (c, out, t, o) => {
+    const f = pegPitch(o.n ?? 0) / 2;
+    tone(c, out, t, { type: "triangle", f0: f, dur: 0.045, vol: 0.2, attack: 0.002, lowpass: 1800 });
+    tone(c, out, t, { f0: f * 2, dur: 0.03, vol: 0.05, attack: 0.002 });
   } },
   // A quick soft pop as a lit peg clears.
   clear: { dur: 0.06, play: (c, out, t, o) => {
     const f = 820 + Math.min(12, o.i ?? 0) * 28 + Math.random() * 40;
-    tone(c, out, t, { f0: f, f1: f * 0.45, dur: 0.05, vol: 0.07, attack: 0.002 });
+    tone(c, out, t, { f0: f, f1: f * 0.45, dur: 0.05, vol: 0.16, attack: 0.002 });
   } },
   // Caught in the boat / a free toss: a short rising chime.
   catch: { dur: 0.45, play: (c, out, t) => {
@@ -296,18 +323,24 @@ const RECIPES: Record<SfxName, Recipe> = {
   } },
 };
 
-/** Plays a sound now, if sound is on and the visitor has interacted with the page. */
-export function play(name: SfxName, opts: SfxOpts = {}): void {
-  if (muted || !unlocked || !ctx || !master) return;
+/**
+ * Plays a sound now, if sound is on and the visitor has interacted with the
+ * page (and the browser has let the context run: nothing is queued while it
+ * is still suspended). Returns whether it played, so a caller can tell a note
+ * the voice gate dropped.
+ */
+export function play(name: SfxName, opts: SfxOpts = {}): boolean {
+  if (muted || !unlocked || !ctx || !master || ctx.state !== "running") return false;
   const r = RECIPES[name];
-  if (!r) return;
+  if (!r) return false;
   try {
     const t = ctx.currentTime;
-    if (!gate.tryStart(name, t, r.dur)) return;
+    if (!gate.tryStart(name, t, r.dur)) return false;
     r.play(ctx, master, t + 0.005, opts);
     if (process.env.NODE_ENV !== "production") {
       devLog.push(name);
       if (devLog.length > 500) devLog.splice(0, devLog.length - 500);
     }
-  } catch { /* a closed or broken context: stay silent */ }
+    return true;
+  } catch { return false; /* a closed or broken context: stay silent */ }
 }

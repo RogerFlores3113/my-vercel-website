@@ -1371,4 +1371,10 @@ a {
   .gm-toss .gm-menu-items > .px-key--wide { flex: 1 1 0; width: auto; justify-content: center; }
   .gm-toss .px-key--wide { padding-top: 6px; padding-bottom: 4px; font-size: 16px; }
   .gm-toss-backdrop { padding: 6px; }
+  /* The pause menu: its four keys in two columns, so it fits too. */
+  .gm-menu:not(.gm-toss) { width: min(560px, 100%); padding-bottom: 2px; }
+  .gm-menu:not(.gm-toss) .gm-menu-items { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+  .gm-menu:not(.gm-toss) .gm-menu-items > .px-key--wide {
+    width: auto; justify-content: center; padding-top: 6px; padding-bottom: 4px; font-size: 16px;
+  }
 }
