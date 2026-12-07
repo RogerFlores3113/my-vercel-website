@@ -53,7 +53,7 @@ export default function Boring() {
         </div>
       </header>
 
-      <div className="page" id="top">
+      <main className="page" id="top">
 
         {/* ═══════════ HERO ═══════════ */}
         <section className="hero">
@@ -382,7 +382,7 @@ export default function Boring() {
           </div>
         </section>
 
-      </div>
+      </main>
 
       {/* ─── FOOTER ─── */}
       <footer>
