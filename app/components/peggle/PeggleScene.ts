@@ -1234,7 +1234,13 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           this.hudDirty = true;
           return true;
         },
-        setShots: (n: number) => { this.queue = this.queue.slice(0, Math.max(0, n)); this.hudDirty = true; return this.queue.length; },
+        setShots: (n: number) => {
+          n = Math.max(0, Math.floor(n));
+          this.queue = this.queue.slice(0, n);
+          while (this.queue.length < n) this.queue.push(itemForShot(this.queue.length));
+          this.hudDirty = true;
+          return this.queue.length;
+        },
         steps: () => Math.round(this.world.t / STEP),
       };
     }

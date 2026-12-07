@@ -1453,7 +1453,7 @@ export function PlatformerGame() {
             // Dev only: lets the screenshot script summon birds on cue.
             const w = window as unknown as {
               __spawnBird?: (k: "swallow" | "heron") => void; __room?: string;
-              __panda?: (x?: number, top?: number) => { x: number; top: number; onGround: boolean };
+              __panda?: (x?: number, top?: number) => { x: number; top: number; onGround: boolean; worldW: number };
             };
             w.__spawnBird = (k) => this.spawnBirds(k);
             w.__room = theme.name;
@@ -1464,7 +1464,7 @@ export function PlatformerGame() {
                 this.player.setPosition(x, groundY - top - 13 * S);
                 b.reset(this.player.x, this.player.y);
               }
-              return { x: Math.round(this.player.x), top: Math.round(groundY - b.bottom), onGround: b.blocked.down };
+              return { x: Math.round(this.player.x), top: Math.round(groundY - b.bottom), onGround: b.blocked.down, worldW: this.worldW };
             };
             this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => { delete w.__spawnBird; });
           }
