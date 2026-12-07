@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type * as PhaserNS from "phaser";
 import { GameLoader } from "./GameLoader";
 import { GITHUB_URL, LINKEDIN_URL } from "@/app/lib/socialLinks";
-import { Modal, EscMenu, TouchControls, TossPanel, TossBackButton } from "./GameOverlays";
+import { Modal, EscMenu, TouchControls, TossPanel, TossBackButton, MuteButton } from "./GameOverlays";
+import { initSfx, isMuted, onMuteChange, play as sfx, toggleMuted } from "./sfx";
 import { makePeggleScene, COCONUT_TOSS_KEY, type PegglePanel } from "./peggle/PeggleScene";
 import {
   loadPixelFont, rasterPixelText, platePixelText, upscaleArt,
@@ -182,6 +183,22 @@ export function PlatformerGame() {
   // direct touch and a back button), and the Coconut Toss panel, if any.
   const [sceneKind,  setSceneKind]  = useState<string>("room");
   const [tossPanel,  setTossPanel]  = useState<PegglePanel | null>(null);
+  // Sound on/off (sfx.ts keeps the truth and persists it).
+  const [muted,      setMutedState] = useState(false);
+
+  // Sound: listen for the first gesture, show the saved mute state, and let
+  // M toggle it (not while a modifier is held, so browser shortcuts still work).
+  useEffect(() => {
+    initSfx();
+    setMutedState(isMuted());
+    const off = onMuteChange(setMutedState);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "m" || e.key === "M") toggleMuted();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { off(); window.removeEventListener("keydown", onKey); };
+  }, []);
 
   // Detect touch / small-screen devices so we can show on-screen controls.
   // The Phaser game is keyboard-only otherwise — unplayable on a phone.
@@ -237,6 +254,7 @@ export function PlatformerGame() {
     const onEsc = () => {
       if (modalRef.current !== null) { setModal(null); return; }
       if (escMenuRef.current)        { setShowEscMenu(false); return; }
+      sfx("sign");
       setShowEscMenu(true);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -252,8 +270,10 @@ export function PlatformerGame() {
 
   // Open modal event from Phaser
   useEffect(() => {
-    const onOpen = (e: Event) =>
+    const onOpen = (e: Event) => {
+      sfx("sign");
       setModal((e as CustomEvent<{ modalId: string }>).detail.modalId);
+    };
     window.addEventListener("open-modal", onOpen);
     return () => window.removeEventListener("open-modal", onOpen);
   }, []);
@@ -262,6 +282,7 @@ export function PlatformerGame() {
   useEffect(() => {
     const onSocial = (e: Event) => {
       const { url } = (e as CustomEvent<{ url: string }>).detail;
+      sfx("tick");
       window.open(url, "_blank", "noopener,noreferrer");
     };
     window.addEventListener("open-social", onSocial);
@@ -456,6 +477,9 @@ export function PlatformerGame() {
         // Top of the hero tree's crown per world column (birds climb over it).
         private crownTops: { x: number; tops: number[] } | null = null;
         private wasOnGround = false;
+        // When the panda left the ground (-1: on it) and the highest its feet got since.
+        private airSince = -1;
+        private airTop = 0;
         private landUntil = 0;
         private textSeq = 0;
         // Ambient
@@ -546,6 +570,8 @@ export function PlatformerGame() {
           this.petalSpawns    = [];
           this.wasOnGround    = false;
           this.landUntil      = 0;
+          this.airSince       = -1;
+          this.airTop         = 0;
           this.landscape      = false;
           this.worldH         = 0;
           this.restScroll     = 0;
@@ -1177,7 +1203,7 @@ export function PlatformerGame() {
             } else {
               const [hx, hy] = this.hudPos(screenW / 2, 10);
               this.hud = this.pixelText(hx, hy,
-                "WASD / Arrows move · SHIFT sprint · ENTER read signs · ESC pause",
+                "WASD / Arrows move · SHIFT sprint · ENTER read signs · ESC pause · M sound",
                 { origin: [0.5, 0], key: "hud-desktop", plate: { padX: 5 } });
             }
             // Drawn at 1x under the camera zoom, like at 1440 (and shorter, so
@@ -1387,7 +1413,7 @@ export function PlatformerGame() {
               const badgeImg = this.add.image(left + 12 * S, frameTop + 12 * S, SOCIAL_BADGE[soc.label])
                 .setOrigin(0, 0).setScale(S).setDepth(D_SOCIAL + 0.1);
               badgeImg.setInteractive({ useHandCursor: true });
-              badgeImg.on("pointerdown", () => window.open(soc.url, "_blank"));
+              badgeImg.on("pointerdown", () => { sfx("tick"); window.open(soc.url, "_blank"); });
               // "click me!" ("tap me!" on touch) directly under the GitHub frame, on the stone
               if (soc.label === "GitHub")
                 this.pixelText(sx, frameTop + LABEL_TOP, touchLike ? "tap me!" : "click me!", { origin: [0.5, 0], key: "click-me" })
@@ -1688,7 +1714,17 @@ export function PlatformerGame() {
           else if (right) { body.setVelocityX(speed);  this.player.setFlipX(false); }
           else            { body.setVelocityX(0); }
 
-          if (jumpPressed && onGround) body.setVelocityY(this.JUMP_VY);
+          if (jumpPressed && onGround) { body.setVelocityY(this.JUMP_VY); sfx("jump"); }
+
+          // Landing sound: only after a real fall (airborne a moment and
+          // dropped a fair way), never for a frame's flicker off the ground.
+          if (!onGround) {
+            if (this.airSince < 0) { this.airSince = time; this.airTop = body.bottom; }
+            this.airTop = Math.min(this.airTop, body.bottom);
+          } else if (this.airSince >= 0) {
+            if (time - this.airSince >= 150 && body.bottom - this.airTop >= 28) sfx("land");
+            this.airSince = -1;
+          }
 
           // Landing: short squash when touching down without moving
           if (onGround && !this.wasOnGround && !(left || right)) {
@@ -2241,6 +2277,7 @@ export function PlatformerGame() {
 
         private startTransition(nextKey: string, playerEnteredFromLeft: boolean) {
           this.transitioning = true;
+          sfx("whoosh");
           this.cameras.main.fadeOut(180, 0, 0, 0);
           this.cameras.main.once(
             Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE,
@@ -2323,6 +2360,9 @@ export function PlatformerGame() {
           onPause={() => window.dispatchEvent(new CustomEvent("game-esc"))}
           roomControls={sceneKind === "room"}
         />
+      )}
+      {!loading && !loadError && !modal && !showEscMenu && (
+        <MuteButton muted={muted} onToggle={() => toggleMuted()} touch={isTouch} room={sceneKind === "room"} />
       )}
       {sceneKind === COCONUT_TOSS_KEY && !loading && (
         <TossBackButton onClick={() => window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "back" } }))} />

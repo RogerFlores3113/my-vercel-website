@@ -7,6 +7,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import { GITHUB_URL, LINKEDIN_URL, githubRepo } from "@/app/lib/socialLinks";
 import type { PegglePanel, PeggleAction } from "./peggle/PeggleScene";
 import { rasterPixelText, PIXEL_FONT_FALLBACK, TR } from "./pixelText";
+import { play as sfx } from "./sfx";
 
 // ─── Keyboard handling shared by Modal and EscMenu ─────────────────────────────
 // While an overlay is open it owns the keyboard:
@@ -58,6 +59,18 @@ function PixelX() {
   return (
     <svg width="14" height="14" viewBox="0 0 7 7" aria-hidden="true" shapeRendering="crispEdges">
       <path d="M0 0h2v1h1v1h1V1h1V0h2v2H6v1H5v1h1v1h1v2H5V6H4V5H3v1H2v1H0V5h1V4h1V3H1V2H0z" fill="currentColor" />
+    </svg>
+  );
+}
+
+// Pixel speaker for the sound toggle (10x8 grid): sound waves when on, an x when off.
+function PixelSpeaker({ muted }: { muted: boolean }) {
+  return (
+    <svg width="20" height="16" viewBox="0 0 10 8" aria-hidden="true" shapeRendering="crispEdges">
+      <path d="M0 2h2v4H0zM2 1h1v6H2zM3 0h1v8H3z" fill="currentColor" />
+      {muted
+        ? <path d="M6 2h1v1H6zM9 2h1v1H9zM7 3h2v2H7zM6 5h1v1H6zM9 5h1v1H9z" fill="currentColor" />
+        : <path d="M5 3h1v2H5zM6 1h1v1H6zM7 2h1v4H7zM6 6h1v1H6z" fill="currentColor" />}
     </svg>
   );
 }
@@ -457,9 +470,9 @@ export function TouchControls({
       {/* Landscape phones only (CSS): the contacts, between the two clusters.
           The stone row with the framed badges is below the view there. */}
       <div className="gm-touch gm-touch--dock">
-        <a className="px-dock px-dock--linkedin" href={LINKEDIN_URL} target="_blank" rel="noopener noreferrer" aria-label="LinkedIn" />
-        <a className="px-dock px-dock--github" href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub" />
-        <a className="px-dock px-dock--email" href="mailto:rflores3113@gmail.com" aria-label="Email" />
+        <a className="px-dock px-dock--linkedin" href={LINKEDIN_URL} target="_blank" rel="noopener noreferrer" aria-label="LinkedIn" onClick={() => sfx("tick")} />
+        <a className="px-dock px-dock--github" href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub" onClick={() => sfx("tick")} />
+        <a className="px-dock px-dock--email" href="mailto:rflores3113@gmail.com" aria-label="Email" onClick={() => sfx("tick")} />
       </div>
       {/* Right cluster: action (read sign / open link) + jump */}
       <div className="gm-touch gm-touch--right">
@@ -468,6 +481,39 @@ export function TouchControls({
       </div>
       </>}
     </>
+  );
+}
+
+// ─── Sound toggle ─────────────────────────────────────────────────────────────
+// A speaker keycap: top-right on desktop; on touch, left of the pause button,
+// or under it in the rooms on narrow phones (the move hint fills the top row
+// there). M does the same. Placed inline, as it depends on the scene.
+export function MuteButton({ muted, onToggle, touch, room }: {
+  muted: boolean; onToggle: () => void; touch: boolean; room: boolean;
+}) {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia?.("(max-width: 560px)");
+    if (!mq) return;
+    const on = () => setNarrow(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const under = touch && room && narrow;
+  const style: React.CSSProperties = {
+    position: "fixed", zIndex: 60, touchAction: "manipulation",
+    top: `calc(${under ? 68 : 12}px + env(safe-area-inset-top, 0px))`,
+    right: touch && !under ? 66 : 12,
+  };
+  return (
+    <button
+      onClick={(e) => { onToggle(); e.currentTarget.blur(); }}
+      aria-label="Mute sound" aria-pressed={muted} title={muted ? "Sound off (M)" : "Sound on (M)"}
+      className="px-key px-key--icon gm-mute" style={style}
+    >
+      <PixelSpeaker muted={muted} />
+    </button>
   );
 }
 

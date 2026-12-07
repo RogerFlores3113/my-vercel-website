@@ -19,6 +19,7 @@ import {
   rasterPixelText, platePixelText, TR, CREAM,
   type PixelTextOpts, type Plate,
 } from "../pixelText";
+import { play as sfx } from "../sfx";
 
 export const COCONUT_TOSS_KEY = "coconut-toss";
 
@@ -60,7 +61,7 @@ const PANDA_W = 60, PANDA_H = 68, PANDA_SRC_W = 57;
 /** Ink centre column and feet row of the seated frames. */
 const PANDA_CX = 34, PANDA_FEET = 44;
 /** Desktop controls: a short list under the score panel (one line where there is no room). */
-const DESKTOP_HINT_LINES = ["Mouse: aim", "Click: toss", "ESC: pause"];
+const DESKTOP_HINT_LINES = ["Mouse: aim", "Click: toss", "ESC: pause", "M: sound"];
 const TOUCH_HINT = "Tap to aim, tap again to toss (or drag).";
 /** Shown in the hint's place after a tap that only aimed, until the toss. */
 const TAP_AGAIN_HINT = "Tap again to toss";
@@ -136,6 +137,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private shotScore = 0;
     /** This toss's points without the purple peg's (what the free toss by score counts). */
     private shotFreeScore = 0;
+    /** New pegs lit this shot: each one's plink is a step higher. */
+    private shotHits = 0;
     private orangesHit = 0;
     private orangeTotal = 0;
     private litSeq = 0;
@@ -1187,7 +1190,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.state = "flight";
       this.shotScore = 0;
       this.shotFreeScore = 0;
+      this.shotHits = 0;
       this.setLastTap(null);
+      sfx("launch");
       this.markTossed();
       const m = this.muzzle();
       const v = aimVelocity(this.aimDeg);
@@ -1347,6 +1352,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     private light(o: PegObj, ball: Ball) {
       o.lit = true;
+      sfx("peg", { n: this.shotHits++ });
       o.litOrder = ++this.litSeq;
       const mult = this.multiplier();
       o.points = PEG_POINTS[o.kind] * mult;
@@ -1391,6 +1397,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     }
 
     private freeBall() {
+      sfx("catch");
       this.queue.unshift(FREE_ITEM);
       this.banner("Free toss!", "#ffe27a");
       this.hop();
@@ -1536,6 +1543,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         const range = this.lastLantern ? ahead + 20 : ahead;
         if (d < range && (toward || (this.lastLantern && d < 30)) && d < best) { best = d; near = b; }
       }
+      if (near && !this.lastLantern) sfx("zoom");
       this.lastLantern = !!near;
       if (near) this.focus = { x: (near.x + t.phys.x) / 2, y: (near.y + t.phys.y) / 2 };
     }
@@ -1555,7 +1563,11 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.world.balls = this.world.balls.filter(b => b.alive);
       const lit = this.pegs.filter(p => p.lit && !p.popped).sort((a, b) => a.litOrder - b.litOrder);
       const gap = this.festival ? 35 : 50;
-      lit.forEach((o, i) => this.time.delayedCall(i * gap, () => this.popPeg(o)));
+      // A soft pop with each of the first dozen (a long chain would only blur).
+      lit.forEach((o, i) => this.time.delayedCall(i * gap, () => {
+        if (i < 12 && !o.popped) sfx("clear", { i });
+        this.popPeg(o);
+      }));
       this.time.delayedCall(lit.length * gap + 250, () => this.afterPops());
     }
 
@@ -1588,6 +1600,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.applyBoardCam();
       if (!this.queue.length) {
         this.state = "done";
+        sfx("lose");
         this.showPanel({ kind: "lost", board: this.level.name, score: this.score, left: this.orangeTotal - this.orangesHit });
         this.time.delayedCall(60, () => this.updateHud(true));
         return;
@@ -1601,6 +1614,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private startFestival() {
       if (this.festival) return;
       this.festival = true;
+      sfx("win");
       this.time.delayedCall(450, () => { this.lastLantern = false; });
       this.banner("Lantern Festival", "#ffd27a", { big: true, sub: "Land in a bonus pot" });
       this.hop();
@@ -1701,6 +1715,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const potW = (WALL_R - WALL_L) / 5;
       const i = Math.max(0, Math.min(4, Math.floor((x - WALL_L) / potW)));
       const v = POT_VALUES[i];
+      sfx("pot", { level: v >= 100000 ? 2 : v >= 25000 ? 1 : 0 });
       this.score += v;
       this.potFlash[i] = 1;
       const [sx, sy] = this.toScreen(WALL_L + potW * (i + 0.5), 462);
@@ -1783,6 +1798,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     }
 
     private goBack() {
+      sfx("whoosh");
       this.fadeThen(() => this.scene.start(deps.backKey, { fromLeft: deps.backFromLeft }));
     }
 
@@ -1862,6 +1878,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           this.state = "flight";
           this.shotScore = 0;
           this.shotFreeScore = 0;
+          this.shotHits = 0;
           this.spawnBall(x, y0, 0, 0);
           this.hudDirty = true;
           return true;

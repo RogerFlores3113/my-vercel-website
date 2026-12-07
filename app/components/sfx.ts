@@ -1,0 +1,313 @@
+// Sound effects for the game, synthesized with the Web Audio API: no audio
+// files, no packages. Short, soft tones (sine / triangle with quick
+// envelopes) and a little filtered noise, under one master gain.
+//
+// Nothing plays before the visitor's first click, tap or key press: the
+// AudioContext is only created (or resumed) inside one of those gestures.
+// Every entry point is safe to call during SSR or where Web Audio is
+// missing; it just does nothing. A voice cap and a per-sound minimum gap
+// keep a cascade of peg hits from clipping.
+
+export type SfxName =
+  // Rooms
+  | "jump" | "land" | "sign" | "whoosh" | "tick"
+  // Coconut Toss
+  | "launch" | "peg" | "clear" | "catch" | "pot" | "zoom" | "win" | "lose";
+
+/** Per-call details: `n` the peg hit's index in the shot, `i` a pop's index, `level` a pot's size (0-2). */
+export type SfxOpts = { n?: number; i?: number; level?: number };
+
+export const MUTE_KEY = "sfx-muted";
+export const MASTER_VOLUME = 0.3;
+
+// ─── Pure helpers (unit tested) ─────────────────────────────────────────────
+
+/** Major pentatonic steps, in semitones from the root. */
+const PENTATONIC = [0, 2, 4, 7, 9];
+/** The first peg of a shot (G4); each new peg in the same shot climbs one step. */
+export const PEG_BASE_HZ = 392;
+/** The climb stops here (two octaves and a step up, ~1.76 kHz), so long shots stay soft. */
+export const PEG_MAX_STEP = 11;
+
+/** Pitch of the `n`th peg hit in a shot (0 = first), on a rising major pentatonic scale. */
+export function pegPitch(n: number): number {
+  const k = Math.max(0, Math.min(PEG_MAX_STEP, Math.floor(Number.isFinite(n) ? n : 0)));
+  const semis = Math.floor(k / 5) * 12 + PENTATONIC[k % 5];
+  return PEG_BASE_HZ * Math.pow(2, semis / 12);
+}
+
+type KV = { getItem(k: string): string | null; setItem(k: string, v: string): void };
+
+/** Sound is on unless the visitor turned it off ("1" under MUTE_KEY). */
+export function readMuted(store: Pick<KV, "getItem"> | null | undefined): boolean {
+  try { return store?.getItem(MUTE_KEY) === "1"; } catch { return false; }
+}
+
+export function writeMuted(store: Pick<KV, "setItem"> | null | undefined, muted: boolean): void {
+  try { store?.setItem(MUTE_KEY, muted ? "1" : "0"); } catch { /* private mode, quota */ }
+}
+
+/**
+ * Decides whether a sound may start now: at most `maxVoices` at once, and the
+ * same sound no sooner than its minimum gap after the last one. Times in seconds.
+ */
+export class VoiceGate {
+  private ends: number[] = [];
+  private last = new Map<string, number>();
+  constructor(
+    private readonly maxVoices = 10,
+    private readonly gaps: Partial<Record<string, number>> = {},
+    private readonly defaultGap = 0.04,
+  ) {}
+  tryStart(name: string, now: number, dur: number): boolean {
+    this.ends = this.ends.filter(e => e > now);
+    if (this.ends.length >= this.maxVoices) return false;
+    const prev = this.last.get(name);
+    if (prev !== undefined && now - prev < (this.gaps[name] ?? this.defaultGap)) return false;
+    this.last.set(name, now);
+    this.ends.push(now + dur);
+    return true;
+  }
+}
+
+// ─── Runtime ────────────────────────────────────────────────────────────────
+
+let ctx: AudioContext | null = null;
+let master: GainNode | null = null;
+let noiseBuf: AudioBuffer | null = null;
+let unlocked = false;
+let muted = false;
+let started = false;
+const subs = new Set<(muted: boolean) => void>();
+const gate = new VoiceGate(10, {
+  peg: 0.03, clear: 0.025, tick: 0.05, land: 0.15, jump: 0.08, whoosh: 0.2,
+  catch: 0.3, pot: 0.15, zoom: 1.2, win: 1, lose: 1,
+});
+const devLog: string[] = [];
+
+const hasWindow = () => typeof window !== "undefined";
+
+function store(): Storage | null {
+  try { return hasWindow() ? window.localStorage : null; } catch { return null; }
+}
+
+function createContext(): AudioContext | null {
+  if (ctx || !hasWindow()) return ctx;
+  const AC = window.AudioContext
+    ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AC) return null;
+  try {
+    ctx = new AC();
+    master = ctx.createGain();
+    master.gain.value = muted ? 0 : MASTER_VOLUME;
+    master.connect(ctx.destination);
+  } catch {
+    ctx = null; master = null;
+  }
+  return ctx;
+}
+
+/** Called from a user gesture: create or resume the context. */
+function unlock() {
+  const c = createContext();
+  if (!c) return;
+  unlocked = true;
+  if (c.state === "suspended") c.resume().catch(() => { /* still blocked; try on the next gesture */ });
+}
+
+/**
+ * Sets up the gesture listeners (once) and the dev hook. Safe to call from
+ * several components; returns nothing to clean up, as the context is shared.
+ */
+export function initSfx(): void {
+  if (!hasWindow() || started) return;
+  started = true;
+  muted = readMuted(store());
+  for (const ev of ["pointerdown", "keydown", "touchstart"] as const)
+    window.addEventListener(ev, unlock, { capture: true, passive: true });
+  if (process.env.NODE_ENV !== "production") {
+    (window as unknown as { __sfx?: unknown }).__sfx = { log: devLog, muted: () => muted };
+  }
+}
+
+export function isMuted(): boolean { return muted; }
+
+export function setMuted(m: boolean): void {
+  muted = m;
+  writeMuted(store(), m);
+  // Silence at once, including anything still ringing.
+  if (ctx && master) {
+    const t = ctx.currentTime;
+    master.gain.cancelScheduledValues(t);
+    master.gain.setValueAtTime(m ? 0 : MASTER_VOLUME, t);
+  }
+  for (const fn of subs) fn(m);
+}
+
+export function toggleMuted(): boolean { setMuted(!muted); return muted; }
+
+export function onMuteChange(fn: (muted: boolean) => void): () => void {
+  subs.add(fn);
+  return () => { subs.delete(fn); };
+}
+
+// ── Building blocks ─────────────────────────────────────────────────────────
+
+type ToneOpts = {
+  type?: OscillatorType; f0: number; f1?: number; at?: number; dur: number; vol: number;
+  attack?: number; lowpass?: number;
+};
+type NoiseOpts = {
+  at?: number; dur: number; vol: number; filter: BiquadFilterType; f0: number; f1?: number; f2?: number; q?: number;
+  attack?: number;
+};
+
+function envelope(g: GainNode, t0: number, attack: number, dur: number, vol: number) {
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+}
+
+function tone(c: AudioContext, out: AudioNode, t: number, o: ToneOpts) {
+  const t0 = t + (o.at ?? 0);
+  const osc = c.createOscillator();
+  osc.type = o.type ?? "sine";
+  osc.frequency.setValueAtTime(o.f0, t0);
+  if (o.f1 !== undefined) osc.frequency.exponentialRampToValueAtTime(o.f1, t0 + o.dur);
+  const g = c.createGain();
+  envelope(g, t0, Math.min(o.attack ?? 0.005, o.dur / 2), o.dur, o.vol);
+  let node: AudioNode = osc;
+  if (o.lowpass) {
+    const f = c.createBiquadFilter();
+    f.type = "lowpass"; f.frequency.value = o.lowpass;
+    osc.connect(f); node = f;
+  }
+  node.connect(g); g.connect(out);
+  osc.start(t0); osc.stop(t0 + o.dur + 0.02);
+}
+
+function noise(c: AudioContext, out: AudioNode, t: number, o: NoiseOpts) {
+  if (!noiseBuf) {
+    noiseBuf = c.createBuffer(1, Math.floor(c.sampleRate * 0.5), c.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const t0 = t + (o.at ?? 0);
+  const src = c.createBufferSource();
+  src.buffer = noiseBuf;
+  src.loop = true;
+  const f = c.createBiquadFilter();
+  f.type = o.filter;
+  f.Q.value = o.q ?? 1;
+  f.frequency.setValueAtTime(o.f0, t0);
+  if (o.f1 !== undefined && o.f2 !== undefined) {
+    f.frequency.exponentialRampToValueAtTime(o.f1, t0 + o.dur * 0.55);
+    f.frequency.exponentialRampToValueAtTime(o.f2, t0 + o.dur);
+  } else if (o.f1 !== undefined) f.frequency.exponentialRampToValueAtTime(o.f1, t0 + o.dur);
+  const g = c.createGain();
+  envelope(g, t0, Math.min(o.attack ?? 0.004, o.dur / 2), o.dur, o.vol);
+  src.connect(f); f.connect(g); g.connect(out);
+  src.start(t0); src.stop(t0 + o.dur + 0.02);
+}
+
+// ── The sounds ──────────────────────────────────────────────────────────────
+// Each returns how long it rings (s), for the voice gate.
+
+const C5 = 523.25, E5 = 659.25, G5 = 783.99, C6 = 1046.5, E6 = 1318.5, G6 = 1568, C7 = 2093;
+
+type Recipe = { dur: number; play: (c: AudioContext, out: AudioNode, t: number, o: SfxOpts) => void };
+
+const RECIPES: Record<SfxName, Recipe> = {
+  // A soft hop: a short upward triangle slide.
+  jump: { dur: 0.14, play: (c, out, t) => {
+    tone(c, out, t, { type: "triangle", f0: 300, f1: 560, dur: 0.13, vol: 0.2, attack: 0.01 });
+  } },
+  // A very soft thud on landing.
+  land: { dur: 0.12, play: (c, out, t) => {
+    tone(c, out, t, { f0: 150, f1: 62, dur: 0.11, vol: 0.28 });
+    noise(c, out, t, { dur: 0.06, vol: 0.06, filter: "lowpass", f0: 420 });
+  } },
+  // Two gentle knocks on wood, then a little chime.
+  sign: { dur: 0.8, play: (c, out, t) => {
+    for (const at of [0, 0.1]) {
+      tone(c, out, t, { at, type: "triangle", f0: 230, f1: 150, dur: 0.07, vol: 0.22 });
+      noise(c, out, t, { at, dur: 0.035, vol: 0.07, filter: "bandpass", f0: 900, q: 2 });
+    }
+    tone(c, out, t, { at: 0.2, f0: C6, dur: 0.6, vol: 0.1, attack: 0.008 });
+    tone(c, out, t, { at: 0.2, f0: G6, dur: 0.42, vol: 0.045, attack: 0.008 });
+  } },
+  // A soft whoosh: filtered noise swelling up and away.
+  whoosh: { dur: 0.42, play: (c, out, t) => {
+    noise(c, out, t, { dur: 0.4, vol: 0.16, filter: "bandpass", f0: 320, f1: 1500, f2: 520, q: 1.2, attack: 0.14 });
+  } },
+  // A small tick.
+  tick: { dur: 0.05, play: (c, out, t) => {
+    tone(c, out, t, { type: "triangle", f0: 1700, f1: 1400, dur: 0.035, vol: 0.09 });
+    noise(c, out, t, { dur: 0.018, vol: 0.04, filter: "highpass", f0: 3000 });
+  } },
+  // Coconut Toss: the barrel's pop / thunk.
+  launch: { dur: 0.14, play: (c, out, t) => {
+    tone(c, out, t, { f0: 190, f1: 70, dur: 0.12, vol: 0.32 });
+    noise(c, out, t, { dur: 0.05, vol: 0.1, filter: "bandpass", f0: 1300, f1: 400, q: 1.5 });
+  } },
+  // A bright plink, one pentatonic step higher for each new peg in the shot.
+  peg: { dur: 0.24, play: (c, out, t, o) => {
+    const f = pegPitch(o.n ?? 0);
+    tone(c, out, t, { f0: f, dur: 0.22, vol: 0.13, attack: 0.003 });
+    tone(c, out, t, { type: "triangle", f0: f * 2, dur: 0.07, vol: 0.03, attack: 0.002 });
+  } },
+  // A quick soft pop as a lit peg clears.
+  clear: { dur: 0.06, play: (c, out, t, o) => {
+    const f = 820 + Math.min(12, o.i ?? 0) * 28 + Math.random() * 40;
+    tone(c, out, t, { f0: f, f1: f * 0.45, dur: 0.05, vol: 0.07, attack: 0.002 });
+  } },
+  // Caught in the boat / a free toss: a short rising chime.
+  catch: { dur: 0.45, play: (c, out, t) => {
+    [C6, E6, G6, C7].forEach((f, k) => tone(c, out, t, { at: k * 0.055, f0: f, dur: 0.24, vol: 0.085, attack: 0.004 }));
+  } },
+  // A bonus pot: a warm chime, brighter for a bigger pot.
+  pot: { dur: 0.75, play: (c, out, t, o) => {
+    const lv = Math.max(0, Math.min(2, o.level ?? 0));
+    const notes = [[C5, E5], [E5, G5, C6], [G5, C6, E6, G6]][lv];
+    notes.forEach((f, k) => tone(c, out, t, {
+      at: k * 0.035, type: lv === 2 && k === notes.length - 1 ? "triangle" : "sine",
+      f0: f, dur: 0.7 - k * 0.06, vol: 0.1 - k * 0.012, attack: 0.006,
+    }));
+  } },
+  // The last lantern: a soft rising swell with a hushed roll under it.
+  zoom: { dur: 0.95, play: (c, out, t) => {
+    tone(c, out, t, { type: "triangle", f0: 196, f1: 523, dur: 0.9, vol: 0.09, attack: 0.55, lowpass: 1400 });
+    noise(c, out, t, { dur: 0.9, vol: 0.05, filter: "lowpass", f0: 300, f1: 1200, attack: 0.6 });
+  } },
+  // Lantern Festival: a short happy fanfare (~1.3 s).
+  win: { dur: 1.35, play: (c, out, t) => {
+    [C5, E5, G5].forEach((f, k) => {
+      tone(c, out, t, { at: k * 0.11, type: "triangle", f0: f, dur: 0.16, vol: 0.11 });
+      tone(c, out, t, { at: k * 0.11, f0: f * 2, dur: 0.12, vol: 0.03 });
+    });
+    for (const [f, v] of [[C6, 0.09], [E6, 0.06], [G6, 0.05]] as const) {
+      tone(c, out, t, { at: 0.36, type: "triangle", f0: f, dur: 0.95, vol: v, attack: 0.01 });
+    }
+  } },
+  // Out of tosses: a few gentle falling notes.
+  lose: { dur: 1.05, play: (c, out, t) => {
+    [784, 659.25, 523.25, 392].forEach((f, k) =>
+      tone(c, out, t, { at: k * 0.17, f0: f, dur: k === 3 ? 0.5 : 0.26, vol: 0.1, attack: 0.01 }));
+  } },
+};
+
+/** Plays a sound now, if sound is on and the visitor has interacted with the page. */
+export function play(name: SfxName, opts: SfxOpts = {}): void {
+  if (muted || !unlocked || !ctx || !master) return;
+  const r = RECIPES[name];
+  if (!r) return;
+  try {
+    const t = ctx.currentTime;
+    if (!gate.tryStart(name, t, r.dur)) return;
+    r.play(ctx, master, t + 0.005, opts);
+    if (process.env.NODE_ENV !== "production") {
+      devLog.push(name);
+      if (devLog.length > 500) devLog.splice(0, devLog.length - 500);
+    }
+  } catch { /* a closed or broken context: stay silent */ }
+}
