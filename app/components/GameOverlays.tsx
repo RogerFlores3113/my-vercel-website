@@ -3,7 +3,7 @@
 // React overlays drawn on top of the Phaser game: sign modals, ESC menu, touch controls.
 // Visual styling lives in globals.css under "GAME OVERLAYS" (pixel wood frame,
 // keycap buttons, stone touch buttons) so it matches the pixel art in the scene.
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { GITHUB_URL, LINKEDIN_URL, githubRepo } from "@/app/lib/socialLinks";
 import type { PegglePanel, PeggleAction } from "./peggle/PeggleScene";
 import { rasterPixelText, PIXEL_FONT_FALLBACK, TR } from "./pixelText";
@@ -485,15 +485,17 @@ export function TossBackButton({ onClick }: { onClick: () => void }) {
 // A number drawn the way the board's HUD draws it (hard pixels, dark
 // outline), so 5 never reads as S or 2 as 8 at small sizes. `scale` 1 is one
 // font pixel per two screen pixels, as on the HUD.
-function PixelValue({ text, fill = "#ffe27a", scale }: { text: string; fill?: string; scale: number }) {
+function PixelValue({ text, fill = "#ffe27a", outline, scale, className = "gm-toss-value", role = "img" }: {
+  text: string; fill?: string; outline?: string | null; scale: number; className?: string; role?: string;
+}) {
   // Drawn straight into a canvas (not a data-URL background), so the number is
   // painted in the same frame as the panel instead of after an image decode.
   const ref = useRef<HTMLCanvasElement>(null);
   const img = useMemo(() => {
     if (typeof document === "undefined") return null;
     const v = getComputedStyle(document.body).getPropertyValue("--font-pixel").trim();
-    return rasterPixelText(v ? `${v}, monospace` : PIXEL_FONT_FALLBACK, text, { fill });
-  }, [text, fill]);
+    return rasterPixelText(v ? `${v}, monospace` : PIXEL_FONT_FALLBACK, text, { fill, outline });
+  }, [text, fill, outline]);
   useLayoutEffect(() => {
     const c = ref.current;
     if (!c || !img) return;
@@ -507,10 +509,22 @@ function PixelValue({ text, fill = "#ffe27a", scale }: { text: string; fill?: st
   const px = (n: number) => Math.round(n * TR * scale);
   return (
     <canvas
-      ref={ref} role="img" aria-label={text} data-value={text} className="gm-toss-value"
+      ref={ref} role={role} aria-label={text} data-value={text} className={className}
       style={{ width: px(img.w), height: px(img.h) }}
     />
   );
+}
+
+/**
+ * How much the toss panels grow on big screens, in step with the board's HUD
+ * (which draws its text 1.5x once the board is drawn at 2x or more).
+ */
+function tossPanelZoom(): number {
+  if (typeof window === "undefined") return 1;
+  const W = window.innerWidth, H = window.innerHeight;
+  if (W <= 900 || H <= 480) return 1;
+  const k = Math.min((H - 24) / 512, (W - 300) / 384);
+  return k >= 1.95 ? 1.5 : 1;
 }
 
 export function TossPanel({ panel, onAction, isTouch }: {
@@ -518,10 +532,19 @@ export function TossPanel({ panel, onAction, isTouch }: {
 }) {
   const firstRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { firstRef.current?.focus({ preventScroll: true }); }, [panel]);
+  const [zoom, setZoom] = useState(tossPanelZoom);
+  useEffect(() => {
+    const onResize = () => setZoom(tossPanelZoom());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const fmt = (n: number) => n.toLocaleString("en-US");
-  // Values at the HUD's big-number size where there is room, else its small one.
+  // Values a little under the title's size where there is room, else the HUD's small size.
   const roomy = typeof window !== "undefined" && window.innerWidth > 520 && window.innerHeight > 480;
-  const vs = roomy ? 2 : 1;
+  const vs = roomy ? 1.5 : 1;
+  // The title is drawn like the HUD's text (hard pixels): Pixelify as DOM text
+  // at this size closes up its "c" (it read "Cooonut Toss").
+  const ts = roomy ? 1.5 : 1;
   let title: string;
   let body: React.ReactNode = null;
   let rows: Array<[string, string]> = [];
@@ -529,8 +552,8 @@ export function TossPanel({ panel, onAction, isTouch }: {
   if (panel.kind === "intro") {
     title = "Coconut Toss";
     body = isTouch
-      ? "Drag to aim, let go to toss. Light up every orange lantern peg before you run out of shots. Land one in the leaf boat to get it back."
-      : "Aim with your mouse and click to toss. Light up every orange lantern peg before you run out of shots. Land one in the leaf boat to get it back.";
+      ? "Drag to aim, let go to toss. Light up every orange lantern peg before you run out of tosses. Land one in the leaf boat to get it back."
+      : "Aim with your mouse and click to toss. Light up every orange lantern peg before you run out of tosses. Land one in the leaf boat to get it back.";
     buttons = [["play", "Play"]];
   } else if (panel.kind === "won") {
     title = panel.last ? "All clear!" : "Board cleared!";
@@ -542,18 +565,23 @@ export function TossPanel({ panel, onAction, isTouch }: {
       ? [["again", "Play again"], ["back", "Back to Lakeshore"]]
       : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["back", "Back to Lakeshore"]];
   } else {
-    title = "Out of coconuts";
-    body = panel.left === 1 ? "So close! Just 1 lantern to go." : `${panel.left} lanterns left`;
+    title = "Out of tosses";
+    body = panel.left <= 3
+      ? `So close! Just ${panel.left} lantern${panel.left === 1 ? "" : "s"} to go.`
+      : `${panel.left} lanterns left`;
     rows = [["Score", fmt(panel.score)]];
-    buttons = [["retry", "Try again"], ["back", "Back to Lakeshore"]];
+    buttons = [["retry", `Retry ${panel.board}`], ["back", "Back to Lakeshore"]];
   }
   return (
     <div className={`gm-backdrop gm-toss-backdrop${panel.kind === "intro" ? " gm-toss-backdrop--light" : ""}`}>
-      <div role="dialog" aria-modal="true" aria-labelledby="gm-toss-title" className="px-panel gm-menu gm-toss">
+      <div role="dialog" aria-modal="true" aria-labelledby="gm-toss-title" className="px-panel gm-menu gm-toss"
+        style={zoom !== 1 ? { zoom } : undefined}>
         <div className="gm-banner gm-toss-banner">
-          <h2 id="gm-toss-title" className="gm-title">{title}</h2>
+          <h2 id="gm-toss-title" className="gm-title" aria-label={title}>
+            <PixelValue text={title} fill="#2a1408" outline={null} scale={ts} className="gm-toss-title-px" role="presentation" />
+          </h2>
         </div>
-        {body && <p className="gm-toss-body">{body}</p>}
+        {body && <p className={`gm-toss-body${panel.kind === "lost" ? " gm-toss-body--lost" : ""}`}>{body}</p>}
         {rows.length > 0 && (
           <dl className="gm-toss-rows">
             {rows.map(([k, v]) => (

@@ -158,6 +158,27 @@ describe("Coconut Toss physics", () => {
     expect(run(w2, 1.2).some(e => e.type === "stuck")).toBe(false);
   });
 
+  it("pops a nearly still ball sooner than a slowly moving one", () => {
+    // Resting in a cradle: reported after about 0.8 s, not 1.5 s.
+    const w = createWorld();
+    w.pegs.push(makePeg({ x: 182, y: 300 }), makePeg({ x: 202, y: 300 }));
+    const b = addBall(w, 192, 288, 0, 0);
+    let at = -1;
+    for (let s = 0; s < 3 / STEP && at < 0; s++) if (step(w).some(e => e.type === "stuck")) at = s * STEP;
+    expect(at).toBeGreaterThanOrEqual(PHYS.stuckTimeSlow - 0.05);
+    expect(at).toBeLessThan(1.1);
+    expect(Math.hypot(b.vx, b.vy)).toBeLessThan(PHYS.stuckSlowSpeed);
+    // A ball that keeps moving faster than that, inside the same circle, waits the full time.
+    const w2 = createWorld();
+    const c = addBall(w2, 192, 200, 0, 0);
+    let at2 = -1;
+    for (let s = 0; s < 3 / STEP && at2 < 0; s++) {
+      c.x = 192; c.y = 200; c.vx = 40; c.vy = 0;
+      if (step(w2).some(e => e.type === "stuck")) at2 = s * STEP;
+    }
+    expect(at2).toBeGreaterThanOrEqual(PHYS.stuckTime - 0.05);
+  });
+
   it("uses a moving peg's velocity in the bounce", () => {
     const still = createWorld();
     still.pegs.push(makePeg({ x: 192, y: 250 }));

@@ -1274,7 +1274,7 @@ a {
    (banner-wide.png, 128x48: the same plank with more wood between the
    ropes), so the longer titles keep clear of the nails. 3x on desktop. */
 .gm-toss.gm-menu {
-  width: min(480px, 100%);
+  width: min(560px, 100%);
 }
 
 .gm-banner.gm-toss-banner {
@@ -1290,6 +1290,32 @@ a {
   font-size: 22px;
 }
 
+/* The title is a hard-pixel text image (see PixelValue), about 1.5x the body. */
+.gm-toss-title-px {
+  display: block;
+  image-rendering: pixelated;
+}
+
+.gm-toss-body {
+  margin: 10px 4px 18px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 22px;
+  line-height: 1.4;
+  color: #f5eecc;
+  text-align: center;
+}
+
+.gm-toss-body--lost { font-size: 24px; } /* one short line on the lose card */
+
+.gm-toss-rows {
+  margin: 0 8px 18px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 22px;
+  color: #f5eecc;
+}
+
+.gm-toss .px-key--wide { font-size: 20px; }
+
 /* 2x plank (256x96) on small screens. */
 @media (max-width: 520px) {
   .gm-banner.gm-toss-banner {
@@ -1300,22 +1326,10 @@ a {
     background-size: 256px 96px;
   }
   .gm-toss .gm-title { max-width: 196px; font-size: 22px; }
-}
-
-.gm-toss-body {
-  margin: 10px 4px 16px;
-  font-family: var(--font-pixel), monospace;
-  font-size: 16px;
-  line-height: 1.45;
-  color: #f5eecc;
-  text-align: center;
-}
-
-.gm-toss-rows {
-  margin: 0 8px 18px;
-  font-family: var(--font-pixel), monospace;
-  font-size: 18px;
-  color: #f5eecc;
+  .gm-toss-body { font-size: 16px; line-height: 1.45; margin-bottom: 16px; }
+  .gm-toss-body--lost { font-size: 19px; }
+  .gm-toss-rows { font-size: 18px; }
+  .gm-toss .px-key--wide { font-size: 18px; }
 }
 
 .gm-toss-row {
@@ -1347,6 +1361,7 @@ a {
   }
   .gm-toss .gm-title { max-width: 196px; font-size: 22px; }
   .gm-toss-body { margin: 4px 4px 10px; font-size: 14px; line-height: 1.35; }
+  .gm-toss-body--lost { font-size: 18px; }
   .gm-toss-rows { margin-bottom: 10px; font-size: 16px; }
   .gm-toss-row { padding: 2px 0; }
   /* Wider panel with the buttons side by side, to save height. */

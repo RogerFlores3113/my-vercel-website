@@ -29,6 +29,10 @@ export const PHYS = {
   stuckDist: 12,
   /** ... within this many seconds. */
   stuckTime: 1.5,
+  /** A ball that is nearly still (slower than stuckSlowSpeed units/s) is
+   *  resting in a notch or a cradle: pop it sooner. */
+  stuckSlowSpeed: 20,
+  stuckTimeSlow: 0.8,
   /** Sideways nudge (units/s) for a contact that leaves less than nudgeBelow
    *  tangential speed while closing faster than nudgeMinClosing. */
   nudgeBelow: 5,
@@ -141,7 +145,7 @@ export function makeBoat(o: { cx?: number; amp?: number; speed: number; y?: numb
     omega: amp > 0 ? o.speed / amp : 0,
     phase: o.phase ?? 0,
     y: o.y ?? 486,
-    catchHalf: 27,           // middle 70% of the 76-unit hull
+    catchHalf: 20,           // middle half of the 76-unit hull
     endOffset: 35, endY: (o.y ?? 486) + 1, endR: 5,
     x: 0, vx: 0,
   };
@@ -303,12 +307,13 @@ export function step(w: World, dt: number = STEP, events: PhysEvent[] = []): Phy
       continue;
     }
 
-    // Stuck: has not left a 12-unit circle for 1.5 s.
+    // Stuck: has not left a 12-unit circle for 1.5 s (0.8 s when nearly still).
     if (Math.hypot(b.x - b.anchorX, b.y - b.anchorY) > PHYS.stuckDist) {
       b.anchorX = b.x; b.anchorY = b.y; b.anchorT = 0;
     } else {
       b.anchorT += dt;
-      if (b.anchorT >= PHYS.stuckTime) {
+      const limit = Math.hypot(b.vx, b.vy) < PHYS.stuckSlowSpeed ? PHYS.stuckTimeSlow : PHYS.stuckTime;
+      if (b.anchorT >= limit) {
         b.anchorT = 0;
         events.push({ type: "stuck", ball: b });
       }

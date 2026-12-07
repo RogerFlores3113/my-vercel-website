@@ -26,7 +26,7 @@ export const COCONUT_TOSS_KEY = "coconut-toss";
 export type PegglePanel =
   | { kind: "intro" }
   | { kind: "won"; board: string; boardScore: number; total: number; last: boolean; nextBoard?: string }
-  | { kind: "lost"; score: number; left: number };
+  | { kind: "lost"; board: string; score: number; left: number };
 /** What the panels and the back button send back (window event "peggle-action"). */
 export type PeggleAction = "play" | "next" | "retry" | "again" | "back";
 
@@ -49,15 +49,19 @@ const PANDA_Y = 50;                        // the seated panda's feet (board spa
 const LAUNCH_H = 92;                       // board rows the launcher camera keeps in view
 const AIM_MAX = 85;
 const POT_VALUES = [10000, 25000, 100000, 25000, 10000];
-const FREE_BALL_SCORE = 5000;
+/** One toss worth this much (the purple peg's bonus left out) earns a free toss. */
+const FREE_BALL_SCORE = 1750;
 const SHOT_BONUS = 10000;
 const PEG_POINTS = { blue: 10, orange: 100, purple: 500, green: 10 } as const;
 // Panda frames: 68 x 68 source, columns >= 57 only hold wrapped tail pixels.
 const PANDA_W = 60, PANDA_H = 68, PANDA_SRC_W = 57;
 /** Ink centre column and feet row of the seated frames. */
 const PANDA_CX = 34, PANDA_FEET = 44;
-const DESKTOP_HINT = "Mouse to aim · Click to toss · ESC pause";
+/** Desktop controls: a short list under the score panel (one line where there is no room). */
+const DESKTOP_HINT_LINES = ["Mouse: aim", "Click: toss", "ESC: pause"];
 const TOUCH_HINT = "Drag to aim, let go to toss";
+/** Set after the first toss of the visit: the touch hints have done their job. */
+const TOSSED_KEY = "rflor-coconut-toss-tossed";
 
 /** True on phones and tablets (the same test the rooms use). */
 const isTouchLike = () =>
@@ -124,6 +128,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private aimDeg = 0;
     private score = 0;
     private shotScore = 0;
+    /** This toss's points without the purple peg's (what the free toss by score counts). */
+    private shotFreeScore = 0;
     private orangesHit = 0;
     private orangeTotal = 0;
     private litSeq = 0;
@@ -133,7 +139,10 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private zoomF = 1;
     private focus = { x: BOARD_W / 2, y: BOARD_H / 2 };
     private lastLantern = false;
-    private touchAim: { t0: number; moved: boolean; x0: number; y0: number } | null = null;
+    /** The touch in progress: where it started, the aim before it, and whether it moved (a drag). */
+    private touchAim: { t0: number; moved: boolean; x0: number; y0: number; aim0: number; offBoard: boolean } | null = null;
+    /** The last tap that only aimed (screen px, time): a second tap there tosses. */
+    private lastTap: { x: number; y: number; t: number } | null = null;
     private transitioning = false;
     private panelOpen: PegglePanel | null = null;
 
@@ -161,6 +170,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private barrel!: PhaserNS.GameObjects.Image;
     private loaded!: PhaserNS.GameObjects.Image;
     private paws!: PhaserNS.GameObjects.Image;
+    /** The dark disc behind the panda (stronger while the board is zoomed in). */
+    private disc!: PhaserNS.GameObjects.Image;
+    private discAlpha = 0.5;
     private boatImg: PhaserNS.GameObjects.Image | null = null;
     private potGfx: PhaserNS.GameObjects.Graphics | null = null;
     private potLabels: PhaserNS.GameObjects.Image[] = [];
@@ -223,6 +235,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.focus = { x: BOARD_W / 2, y: BOARD_H / 2 };
       this.lastLantern = false;
       this.touchAim = null;
+      this.lastTap = null;
       this.transitioning = false;
       this.panelOpen = null;
       this.backdrop = null;
@@ -280,7 +293,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     /** Pixel text texture (cached by content unless `key` is given, which is replaced). */
     private textTex(s: string, o: PixelTextOpts & { plate?: Plate; key?: string } = {}) {
-      const key = o.key ?? `pgt|${o.fill ?? ""}|${o.outline ?? ""}|${o.plate ? JSON.stringify(o.plate) : ""}|${o.maxWidth ?? ""}|${s}`;
+      const key = o.key ?? `pgt|${o.fill ?? ""}|${o.outline ?? ""}|${o.plate ? JSON.stringify(o.plate) : ""}|${o.maxWidth ?? ""}|${o.align ?? ""}|${s}`;
       if (!o.key) {
         const m = this.textMeta.get(key);
         if (m && this.textures.exists(key)) return { key, ...m };
@@ -331,6 +344,44 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     }
 
     // ── Build ───────────────────────────────────────────────────────────────
+    /**
+     * The board art. The temple's crescent moon sits right behind the panda,
+     * where it read through the dark disc, so it is painted out with the sky
+     * (each row's most common colour; the sky there is flat horizontal bands).
+     */
+    private boardTexture(): string {
+      const key = `pg-board-${this.level.board}`;
+      if (this.level.board !== "temple" || !this.textures.exists(key)) return key;
+      const out = `${key}-nomoon`;
+      if (this.textures.exists(out)) return out;
+      const src = this.textures.get(key).getSourceImage() as HTMLImageElement;
+      const ct = this.textures.createCanvas(out, src.width, src.height);
+      if (!ct) return key;
+      const c = ct.context;
+      c.imageSmoothingEnabled = false;
+      c.drawImage(src, 0, 0);
+      const X0 = 160, X1 = 204, Y0 = 8, Y1 = 50;
+      const row = c.getImageData(100, Y0, 170, Y1 - Y0);
+      const patch = c.getImageData(X0, Y0, X1 - X0, Y1 - Y0);
+      for (let y = 0; y < Y1 - Y0; y++) {
+        const count = new Map<number, number>();
+        for (let x = 0; x < row.width; x++) {
+          const i = (y * row.width + x) * 4, d = row.data;
+          const v = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
+          count.set(v, (count.get(v) ?? 0) + 1);
+        }
+        let sky = 0, n = -1;
+        for (const [v, m] of count) if (m > n) { n = m; sky = v; }
+        for (let x = 0; x < patch.width; x++) {
+          const i = (y * patch.width + x) * 4;
+          patch.data[i] = sky >> 16; patch.data[i + 1] = (sky >> 8) & 255; patch.data[i + 2] = sky & 255; patch.data[i + 3] = 255;
+        }
+      }
+      c.putImageData(patch, X0, Y0);
+      ct.refresh();
+      return out;
+    }
+
     private buildPandaTextures() {
       for (const [dir, n] of [["sit", 8]] as const) {
         for (let i = 0; i < n; i++) {
@@ -429,7 +480,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       main.setBackgroundColor("#10140f");
       for (const c of [main, this.boardCam, this.launchCam, this.uiCam]) c.setRoundPixels(true);
 
-      const boardKey = `pg-board-${this.level.board}`;
+      const boardKey = this.boardTexture();
       this.toBoard(this.add.image(0, 0, boardKey).setOrigin(0, 0).setDepth(0));
       this.backdrop = this.add.image(0, 0, boardKey).setTint(0x6c6c6c);
       this.bgLayer.add(this.backdrop);
@@ -443,7 +494,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       // backing, so busy board art (the temple moon) never sits right behind
       // it; the barrel hangs from just under its chin.
       const toLaunch = <T extends PhaserNS.GameObjects.GameObject>(o: T): T => { this.launchLayer.add(o); return o; };
-      toLaunch(this.add.image(PIVOT.x, PANDA_Y - 14, "pg-soft").setTint(0x0a0806).setAlpha(this.levelIndex === 1 ? 0.78 : 0.5).setScale(1.75).setDepth(29));
+      this.discAlpha = this.levelIndex === 1 ? 0.62 : 0.5;
+      this.disc = toLaunch(this.add.image(PIVOT.x, PANDA_Y - 14, "pg-soft").setTint(0x0a0806).setAlpha(this.discAlpha).setScale(1.75).setDepth(29));
       this.panda = toLaunch(this.add.sprite(PIVOT.x, PANDA_Y, "pg-pd-sit-0")
         .setOrigin(PANDA_CX / PANDA_W, PANDA_FEET / PANDA_H).setDepth(30));
       this.panda.play("pg-sit");
@@ -587,8 +639,10 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const bx = Math.round((W - bw) / 2);
       const by = mode === "wide" ? Math.round((H - bh) / 2) : TOP + STRIP;
       // HUD text grows with the board: 1 = one font pixel per two screen px.
-      const ts = k >= 1.95 ? 1.5 : 1;
-      const big = mode === "wide" ? (H < 560 ? 1.5 : ts * 2) : 1;
+      // A small board beside its columns (short landscape) gets smaller text.
+      const small = mode === "wide" && k < 1;
+      const ts = k >= 1.95 ? 1.5 : small ? 0.75 : 1;
+      const big = mode === "wide" ? (small ? 1 : H < 560 ? 1.5 : ts * 2) : 1;
       return { W, H, k, bx, by, bw, bh, mode, ts, big };
     }
 
@@ -599,10 +653,6 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       main.setViewport(0, 0, L.W, L.H);
       this.uiCam.setViewport(0, 0, L.W, L.H);
       this.boardCam.setViewport(L.bx, L.by, L.bw, L.bh);
-      // The launcher's camera: the top rows of the board at scale k, never zoomed.
-      const lh = Math.min(L.bh, Math.round(LAUNCH_H * L.k));
-      this.launchCam.setViewport(L.bx, L.by, L.bw, lh).setZoom(L.k);
-      this.launchCam.centerOn(BOARD_W / 2, lh / L.k / 2);
       this.applyBoardCam();
       // Backdrop: the board art covering the screen, darkened.
       if (this.backdrop) {
@@ -658,6 +708,14 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const cx = Math.max(hw, Math.min(BOARD_W - hw, this.focus.x));
       const cy = Math.max(hh, Math.min(BOARD_H - hh, this.focus.y));
       cam.centerOn(this.zoomF > 1.001 ? cx : BOARD_W / 2, this.zoomF > 1.001 ? cy : BOARD_H / 2);
+      // The launcher's camera: the top rows of the board, centred on the
+      // panda, zoomed with the board so the panda never looks small among
+      // enlarged pegs; its disc darkens as the zoom comes in.
+      const lh = Math.min(L.bh, Math.round(LAUNCH_H * z));
+      this.launchCam.setViewport(L.bx, L.by, L.bw, lh).setZoom(z);
+      this.launchCam.centerOn(BOARD_W / 2, lh / z / 2);
+      const zt = Math.min(1, Math.max(0, (this.zoomF - 1) / 0.6));
+      this.disc?.setAlpha(this.discAlpha + (0.9 - this.discAlpha) * zt).setScale(1.75 + 0.35 * zt);
     }
 
     // ── HUD ─────────────────────────────────────────────────────────────────
@@ -724,6 +782,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const capH = (sc: number) => 14 * sc;     // cap height on screen of a line at scale sc
       const side = <T extends PhaserNS.GameObjects.GameObject>(o: T): T => { this.hudDyn.side.push(o); return this.keepHud(o); };
       const boardName = `${this.level.name} ${this.levelIndex + 1}/${LEVELS.length}`;
+      const nameOf = (i: number) => `${LEVELS[i].name} ${i + 1}/${LEVELS.length}`;
       if (L.mode === "wide") {
         // Left: the shots tube at the board's scale, centred in its column,
         // with "N left" under it and "< Next" beside the top item.
@@ -737,16 +796,34 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         this.hudDyn.tube = { x: tx, y: ty, s: k, imgs: [] };
         this.hudDyn.next = side(this.uiText(tx + tubeW + 4 * ts, ty + (36 + 8) * k, "< Next", ts, {}, [0, 0.5]).setDepth(4));
         this.hudDyn.shots = side(this.uiText(tx + tubeW / 2, ty + tubeH + 6 + capH(ts) / 2, "", ts, { key: "pg-hud-shots" }).setDepth(4));
+        // Touch (short landscape): how to toss, under the count, until the first toss.
+        if (this.touchUi) {
+          const hy = ty + tubeH + 6 + capH(ts) + 12 * ts;
+          const t = this.textTex(TOUCH_HINT, { fill: CREAM, maxWidth: Math.floor((L.bx - 20) / (2 * ts)) });
+          if (hy + t.h * 2 * ts <= L.H - 6) {
+            this.hudDyn.hint = side(this.uiText(gx, hy, TOUCH_HINT, ts,
+              { fill: CREAM, maxWidth: Math.floor((L.bx - 20) / (2 * ts)) }, [0.5, 0]).setDepth(4));
+          }
+        }
 
         // Right: score, multiplier, lantern meter, board name on the wood panel.
         const rx0 = L.bx + L.bw, gw = L.W - rx0;
         const cx = Math.round(rx0 + gw / 2);
-        const contentW = Math.ceil(Math.max(
-          this.textW(boardName, ts), this.textW("25 lanterns left", ts), this.textW("000,000", big), 150 * ts));
+        // One width for every board (sized to the longest name), at most
+        // 0.6 of the board's width; where a name does not fit on one line,
+        // its "2/3" goes on a line of its own.
+        const pad = Math.round((k < 1 ? 5 : 10) * ts);
+        const maxContent = Math.floor(0.6 * L.bw - 2 * pad - 34 * k);
+        const nameW = Math.max(...LEVELS.map((_, i) => this.textW(nameOf(i), ts)));
+        const splitName = nameW > maxContent;
+        const nameLineW = splitName ? Math.max(...LEVELS.map(l => this.textW(l.name, ts))) : nameW;
+        const contentW = Math.ceil(Math.min(maxContent, Math.max(
+          nameLineW, this.textW("25 lanterns left", ts), this.textW("000,000", big), (k < 1 ? 110 : 150) * ts)));
         const g1 = 8 * ts, g2 = 10 * ts;
         const mh = Math.max(6, Math.round(8 * ts));
-        const contentH = capH(ts) + g1 + capH(big) + g1 + capH(big) + g2 + mh + g2 + capH(ts) + g1 + capH(ts);
-        const rail = 17 * k, pad = Math.round(10 * ts);
+        const contentH = capH(ts) + g1 + capH(big) + g1 + capH(big) + g2 + mh + g2 + capH(ts) + g1 + capH(ts)
+          + (splitName ? g1 + capH(ts) : 0);
+        const rail = 17 * k;
         const aw = Math.ceil((contentW + 2 * pad) / k + 34), ah = Math.ceil((contentH + 2 * pad) / k + 34);
         const pw = aw * k, ph = ah * k;
         const px = Math.round(cx - pw / 2), py = Math.round((L.H - ph) / 2);
@@ -765,16 +842,26 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         y += mh + g2;
         this.hudDyn.left = side(this.uiText(cx, line(ts), "", ts, { key: "pg-hud-left" }).setDepth(4));
         y += g1;
-        side(this.uiText(cx, line(ts), boardName, ts, { fill: "#d8cca4" }).setDepth(4));
+        if (splitName) {
+          side(this.uiText(cx, line(ts), this.level.name, ts, { fill: "#d8cca4" }).setDepth(4));
+          y += g1;
+          side(this.uiText(cx, line(ts), `${this.levelIndex + 1}/${LEVELS.length}`, ts, { fill: "#d8cca4" }).setDepth(4));
+        } else side(this.uiText(cx, line(ts), boardName, ts, { fill: "#d8cca4" }).setDepth(4));
 
-        // Desktop: the controls, at the top of the right column (as the
-        // homepage puts its hint at the top), clear of the panel.
+        // Desktop: the controls as a short list under the panel (or above it,
+        // or on one line, where there is no room below).
         if (!this.touchUi) {
-          const hint = this.breakAtDots(DESKTOP_HINT, gw - 24, ts);
-          const t = this.textTex(hint, { plate: { padX: 5 } });
-          const hy = 14;
-          if (hy + t.h * 2 * ts + 8 <= py) {
-            this.hudDyn.hint = side(this.uiText(cx, hy, hint, ts, { plate: { padX: 5 } }, [0.5, 0]).setDepth(4));
+          const list = DESKTOP_HINT_LINES.join("\n");
+          const plate = { padX: 6, padY: 3 };
+          const t = this.textTex(list, { plate, align: "center" });
+          const below = py + ph + 14 * ts;
+          if (below + t.h * 2 * ts <= L.H - 10) {
+            this.hudDyn.hint = side(this.uiText(cx, below, list, ts, { plate, align: "center" }, [0.5, 0]).setDepth(4));
+          } else if (14 + t.h * 2 * ts + 8 <= py) {
+            this.hudDyn.hint = side(this.uiText(cx, 14, list, ts, { plate, align: "center" }, [0.5, 0]).setDepth(4));
+          } else {
+            const one = this.breakAtDots(DESKTOP_HINT_LINES.join(" · "), gw - 24, ts);
+            this.hudDyn.hint = side(this.uiText(cx, 14, one, ts, { plate: { padX: 5 } }, [0.5, 0]).setDepth(4));
           }
         }
       } else {
@@ -804,7 +891,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           y += 26;
         }
         if (below >= 56) {
-          this.hudDyn.hint = this.keepHud(this.uiText(cx, y, this.touchUi ? TOUCH_HINT : DESKTOP_HINT, ts,
+          this.hudDyn.hint = this.keepHud(this.uiText(cx, y, this.touchUi ? TOUCH_HINT : DESKTOP_HINT_LINES.join(" · "), ts,
             { fill: CREAM, maxWidth: Math.floor((L.W - 24) / 2) }, [0.5, 0.5]).setDepth(4));
         }
       }
@@ -821,8 +908,29 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       for (const o of this.hudDyn.side) (o as unknown as PhaserNS.GameObjects.Components.Visible).setVisible(!hideSide);
       for (const im of this.hudDyn.tube?.imgs ?? []) im.setVisible(!hideSide);
       this.hudDyn.next?.setVisible(!hideSide && this.queue.length > 0);
-      // The controls hint waits until the intro card is gone.
-      this.hudDyn.hint?.setVisible(this.panelOpen?.kind !== "intro" && !(hideSide && L.mode === "wide"));
+      // The controls hint waits until the intro card is gone and hides under
+      // every card; on touch screens it goes for good after the first toss.
+      const h = this.hudDyn.hint;
+      if (h) {
+        h.setVisible(!this.panelOpen && !(this.touchUi && this.tossedOnce()));
+        if (h.visible && !this.tweens.isTweening(h)) h.setAlpha(1);
+      }
+    }
+
+    private tossedOnce(): boolean {
+      try { return sessionStorage.getItem(TOSSED_KEY) === "1"; } catch { return this.tossedMem; }
+    }
+    private tossedMem = false;
+
+    /** The first toss of the visit: fade the touch hint away. */
+    private markTossed() {
+      if (this.tossedOnce()) return;
+      this.tossedMem = true;
+      try { sessionStorage.setItem(TOSSED_KEY, "1"); } catch { /* private mode */ }
+      const h = this.hudDyn.hint;
+      if (h && this.touchUi) {
+        this.tweens.add({ targets: h, alpha: 0, duration: 450, onComplete: () => h.setVisible(false) });
+      }
     }
 
     private updateHud(force = false) {
@@ -906,19 +1014,34 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         left: kb.addKey(K.LEFT), right: kb.addKey(K.RIGHT), a: kb.addKey(K.A), d: kb.addKey(K.D),
         space: kb.addKey(K.SPACE), enter: kb.addKey(K.ENTER), shift: kb.addKey(K.SHIFT),
       };
-      // Touch: press and drag to aim (the guide follows), let go to toss. A
-      // release outside the board, or above the muzzle, cancels the shot; a
-      // quick tap on the board aims at that point and tosses.
+      // Touch: a tap aims (at the peg under the finger, so the guide's first
+      // contact is that peg) and shows the guide; a second tap at the same
+      // spot tosses. A drag aims with the finger and tosses on release. A
+      // release off the board or above the muzzle cancels and puts the aim
+      // back where it was; so does a touch that starts off the board.
       const inBoard = (p: PhaserNS.Input.Pointer) => {
         const b = this.screenToBoard(p.x, p.y);
         return b.x >= 0 && b.x <= BOARD_W && b.y >= 0 && b.y <= BOARD_H;
       };
+      /** Below the muzzle and on the board: where a drag may be let go to toss. */
+      const inPlay = (p: PhaserNS.Input.Pointer) => {
+        const b = this.screenToBoard(p.x, p.y);
+        return b.x >= 0 && b.x <= BOARD_W && b.y > PIVOT.y + MUZZLE && b.y <= BOARD_H;
+      };
+      const secondTap = (p: PhaserNS.Input.Pointer) => {
+        const l = this.lastTap;
+        return !!l && this.time.now - l.t <= 2000 && Math.hypot(p.x - l.x, p.y - l.y) <= 20;
+      };
       this.input.on("pointermove", (p: PhaserNS.Input.Pointer) => {
         if (deps.isUiOpen() || this.state !== "aim") return;
         if (p.wasTouch) {
-          if (!p.isDown || !this.touchAim) return;
-          if (Math.hypot(p.x - this.touchAim.x0, p.y - this.touchAim.y0) > 6) this.touchAim.moved = true;
-          if (inBoard(p)) this.aimAtScreen(p.x, p.y);
+          const t = this.touchAim;
+          if (!p.isDown || !t || t.offBoard) return;
+          if (!t.moved && Math.hypot(p.x - t.x0, p.y - t.y0) > 8) { t.moved = true; this.lastTap = null; }
+          if (!t.moved) return;
+          // Over the panda or off the board, letting go cancels: show the old aim.
+          if (inPlay(p)) this.aimAtScreen(p.x, p.y);
+          else this.setAim(t.aim0);
           return;
         }
         this.aimAtScreen(p.x, p.y);
@@ -926,8 +1049,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.input.on("pointerdown", (p: PhaserNS.Input.Pointer) => {
         if (deps.isUiOpen() || this.state !== "aim") return;
         if (p.wasTouch) {
-          this.touchAim = { t0: this.time.now, moved: false, x0: p.x, y0: p.y };
-          if (inBoard(p)) this.aimAtScreen(p.x, p.y);
+          this.touchAim = { t0: this.time.now, moved: false, x0: p.x, y0: p.y, aim0: this.aimDeg, offBoard: !inBoard(p) };
         } else if (p.leftButtonDown()) {
           this.aimAtScreen(p.x, p.y);
           this.fire();
@@ -937,12 +1059,68 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         const t = this.touchAim;
         this.touchAim = null;
         if (!t || deps.isUiOpen() || this.state !== "aim") return;
+        if (t.offBoard) return;
+        if (!inPlay(p)) {
+          // Let go off the board or above the muzzle: no toss, the aim goes back.
+          this.setAim(t.aim0);
+          this.lastTap = null;
+          return;
+        }
+        if (t.moved) {
+          this.aimAtScreen(p.x, p.y);
+          this.lastTap = null;
+          this.fire();
+          return;
+        }
+        // A tap: the second one at the same spot tosses, the first only aims.
+        if (secondTap(p)) {
+          this.lastTap = null;
+          this.fire();
+          return;
+        }
         const b = this.screenToBoard(p.x, p.y);
-        const ok = b.x >= 0 && b.x <= BOARD_W && b.y > PIVOT.y + MUZZLE && b.y <= BOARD_H;
-        if (!ok) return; // let go off the board or above the muzzle: no shot
-        this.aimAtBoard(b.x, b.y);
-        this.fire();
+        if (!this.aimAtPegNear(b.x, b.y)) this.aimAtBoard(b.x, b.y);
+        this.lastTap = { x: p.x, y: p.y, t: this.time.now };
       });
+    }
+
+    /**
+     * Aim so the guide's first contact is the peg nearest (x, y), if one is
+     * within reach of a fingertip. Returns the angle, or null (aim unchanged).
+     */
+    private aimAtPegNear(x: number, y: number, reach = 20): number | null {
+      let target: PegObj | null = null, bestD = reach;
+      for (const o of this.pegs) {
+        if (o.popped) continue;
+        const d = Math.hypot(o.phys.x - x, o.phys.y - y) - (o.phys.shape === "brick" ? o.phys.hw * 0.6 : 0);
+        if (d <= bestD) { bestD = d; target = o; }
+      }
+      return target ? this.aimAtPeg(target) : null;
+    }
+
+    /** Aim so the guide's first contact is `target`, as near its top as possible. */
+    private aimAtPeg(target: PegObj): number | null {
+      const tryAim = (d: number) => {
+        const a = d * Math.PI / 180, v = aimVelocity(d);
+        const p = predictPath(this.world, PIVOT.x + Math.sin(a) * MUZZLE, PIVOT.y + Math.cos(a) * MUZZLE, v.vx, v.vy, 3, 1);
+        if (p.hit?.pegId !== target.phys.id) return Infinity;
+        return Math.hypot(p.hit.x - target.phys.x, (p.hit.y - target.phys.y) + PHYS.ballR);
+      };
+      // Coarse sweep, then refine around the best angle.
+      let best: number | null = null, bestD = Infinity;
+      for (let d = -AIM_MAX; d <= AIM_MAX; d += 0.5) {
+        const dd = tryAim(d);
+        if (dd < bestD) { bestD = dd; best = d; }
+      }
+      if (best === null) return null;
+      const c = best;
+      for (let d = c - 0.45; d <= c + 0.451; d += 0.05) {
+        if (d < -AIM_MAX || d > AIM_MAX) continue;
+        const dd = tryAim(d);
+        if (dd < bestD) { bestD = dd; best = d; }
+      }
+      this.setAim(best);
+      return best;
     }
 
     private screenToBoard(sx: number, sy: number) {
@@ -971,6 +1149,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.shotItem = item;
       this.state = "flight";
       this.shotScore = 0;
+      this.shotFreeScore = 0;
+      this.lastTap = null;
+      this.markTossed();
       const m = this.muzzle();
       const v = aimVelocity(this.aimDeg);
       this.spawnBall(m.x, m.y, v.vx, v.vy);
@@ -1133,6 +1314,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       o.points = PEG_POINTS[o.kind] * mult;
       this.score += o.points;
       this.shotScore += o.points;
+      if (o.kind !== "purple") this.shotFreeScore += o.points;
       if (o.phys.shape === "brick") {
         o.glow?.setVisible(true);
         if (o.glow) this.tweens.add({ targets: o.glow, alpha: 0.55, duration: 90 });
@@ -1172,7 +1354,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     private freeBall() {
       this.queue.unshift(FREE_ITEM);
-      this.banner("Free coconut!", "#ffe27a");
+      this.banner("Free toss!", "#ffe27a");
       this.hop();
       this.hudDirty = true;
     }
@@ -1257,7 +1439,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     }
 
     /**
-     * A wood banner over the board. In-flight banners ("Free coconut!",
+     * A wood banner over the board. In-flight banners ("Free toss!",
      * "Coconut Split!") are at most 2x, stay under a second and sit in the
      * half of the board away from the ball; the festival banner is at least
      * as big, stays longer and can carry a sub-line.
@@ -1285,7 +1467,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       };
       add(t.key, S, cy, t.capMid, t.h);
       if (o.sub) {
-        const subS = S >= 2.5 ? 1.5 : 1;
+        // The sub-line is sized from the title, so the title plank is always the bigger one.
+        const subS = S * 0.6;
         const st = this.plankTex(o.sub, CREAM);
         const y = cy + (t.h - t.capMid) * 2 * S + 6 + st.capMid * 2 * subS;
         add(st.key, subS, y, st.capMid, st.h);
@@ -1356,7 +1539,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       }
       if (this.festival) { this.time.delayedCall(600, () => this.shotBonus()); return; }
       let wait = this.shotScore > 0 ? 450 : 150;
-      if (this.shotScore >= FREE_BALL_SCORE) { this.time.delayedCall(350, () => this.freeBall()); wait += 600; }
+      if (this.shotFreeScore >= FREE_BALL_SCORE) { this.time.delayedCall(350, () => this.freeBall()); wait += 600; }
       this.time.delayedCall(wait, () => this.nextTurn());
     }
 
@@ -1367,7 +1550,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.applyBoardCam();
       if (!this.queue.length) {
         this.state = "done";
-        this.showPanel({ kind: "lost", score: this.score, left: this.orangeTotal - this.orangesHit });
+        this.showPanel({ kind: "lost", board: this.level.name, score: this.score, left: this.orangeTotal - this.orangesHit });
         this.time.delayedCall(60, () => this.updateHud(true));
         return;
       }
@@ -1413,7 +1596,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         const x = WALL_L + potW * i;
         for (const y of [482, 494, 506]) this.world.pegs.push(makePeg({ x, y, r: 3, hittable: false }));
       }
-      this.potGfx = this.toBoard(this.add.graphics().setDepth(11));
+      this.potGfx = this.toBoard(this.add.graphics().setDepth(13));
       this.potAppear = 0;
       this.layoutPots();
     }
@@ -1422,12 +1605,12 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       for (const l of this.potLabels) l.destroy();
       this.potLabels = [];
       if (!this.potGfx || !this.L) return;
-      // Labels live on the UI camera (above every peg); placePotLabels keeps
-      // them on their pots, fades them in with the pots and hides them while
-      // the board is zoomed. One format everywhere: "10k".
+      // Labels ride on the pots (board layer, over the pots, the boat and the
+      // pegs), drawn at the HUD's text size. One format everywhere: "10k".
       POT_VALUES.forEach((v, i) => {
-        this.potLabels.push(this.uiText(0, 0, `${v / 1000}k`, this.L.ts,
-          { fill: i === 2 ? "#ffe27a" : "#fff1c2" }).setDepth(6).setAlpha(0));
+        const t = this.textTex(`${v / 1000}k`, { fill: i === 2 ? "#ffe27a" : "#fff1c2" });
+        this.potLabels.push(this.toBoard(this.add.image(0, 0, t.key)
+          .setOrigin(0.5, t.capMid / t.h).setScale(this.L.ts / this.L.k).setDepth(14)));
       });
       this.placePotLabels();
     }
@@ -1435,21 +1618,14 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private placePotLabels() {
       if (!this.potLabels.length || !this.L) return;
       const potW = (WALL_R - WALL_L) / 5;
-      const z = this.zoomF;
-      const cam = this.boardCam;
-      const cx = cam.x + cam.width / 2, cy = cam.y + cam.height / 2;
-      const k = cam.zoom;
-      const mid = cam.midPoint;
-      const lift = (1 - this.potAppear) * 26;
-      this.potLabels.forEach((l, i) => {
-        const x = WALL_L + potW * (i + 0.5), y = 497 + lift;
-        const sx = Math.round(cx + (x - mid.x) * k), sy = Math.round(cy + (y - mid.y) * k);
-        l.setPosition(sx, sy);
-        // While the board is still zoomed, show a label only if its pot is in view.
-        const inView = z < 1.03 || (sx - l.displayWidth / 2 >= cam.x && sx + l.displayWidth / 2 <= cam.x + cam.width
-          && sy + l.displayHeight / 2 <= cam.y + cam.height);
-        l.setAlpha(inView ? this.potAppear : 0);
-      });
+      const lift = Math.round(this.potLift());
+      this.potLabels.forEach((l, i) => l.setPosition(WALL_L + potW * (i + 0.5), 497 + lift));
+    }
+
+    /** How far below their place the pots still are (they slide up from under the board's edge). */
+    private potLift() {
+      const r = 1 - this.potAppear;
+      return r * r * 40;
     }
 
     /** Five wooden pots along the bottom, the 100k one in the middle trimmed in gold. */
@@ -1457,7 +1633,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const g = this.potGfx!;
       g.clear();
       this.potAppear = Math.min(1, this.potAppear + dt * 3);
-      const a = this.potAppear, lift = Math.round((1 - a) * 26);
+      // Opaque from the start: the pots, posts and labels slide up as one.
+      const a = 1, lift = Math.round(this.potLift());
       const potW = (WALL_R - WALL_L) / 5;
       for (let i = 0; i < 5; i++) {
         this.potFlash[i] = Math.max(0, this.potFlash[i] - dt * 1.5);
@@ -1592,9 +1769,11 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           popped: this.pegs.filter(p => p.popped).length,
           pegs: this.pegs.length,
           festival: this.festival, lastLantern: this.lastLantern, held: this.dbgHeld,
+          disc: Math.round(this.disc.alpha * 100) / 100,
           zoom: Math.round(this.zoomF * 100) / 100, timeScale: Math.round(this.timeScale * 100) / 100,
           boat: this.world.boat ? { x: Math.round(this.world.boat.x), y: this.world.boat.y } : null,
           panel: this.panelOpen?.kind ?? null,
+          hint: !!this.hudDyn.hint && this.hudDyn.hint.visible && this.hudDyn.hint.alpha > 0.05,
           layout: this.L ? { ...this.L } : null,
           items: ALL_ITEMS.map(it => ({ key: it.key, loaded: this.textures.exists(`pg-item-${it.key}`) })),
         }),
@@ -1618,19 +1797,19 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         aimAt: (x: number, y: number) => {
           const target = this.pegs.filter(p => !p.popped)
             .sort((a, b) => Math.hypot(a.phys.x - x, a.phys.y - y) - Math.hypot(b.phys.x - x, b.phys.y - y))[0];
-          if (!target) return null;
-          let best: number | null = null, bestD = Infinity;
-          for (let d = -AIM_MAX; d <= AIM_MAX; d += 0.25) {
-            const a = d * Math.PI / 180, v = aimVelocity(d);
-            const p = predictPath(this.world, PIVOT.x + Math.sin(a) * MUZZLE, PIVOT.y + Math.cos(a) * MUZZLE, v.vx, v.vy, 3);
-            if (p.hit?.pegId === target.phys.id) {
-              const dd = Math.hypot(p.hit.x - target.phys.x, (p.hit.y - target.phys.y) + PHYS.ballR);
-              if (dd < bestD) { bestD = dd; best = d; }
-            }
-          }
-          if (best !== null) this.setAim(best);
-          return best;
+          return target ? this.aimAtPeg(target) : null;
         },
+        /** Where the aim guide's first contact is now (board units), or null. */
+        guideHit: () => {
+          const m = this.muzzle(), v = aimVelocity(this.aimDeg);
+          const h = predictPath(this.world, m.x, m.y, v.vx, v.vy, 1.1, 1).hit;
+          const peg = h?.pegId != null ? this.pegById.get(h.pegId) : null;
+          return h ? { x: Math.round(h.x), y: Math.round(h.y), peg: peg ? { x: Math.round(peg.phys.x), y: Math.round(peg.phys.y) } : null } : null;
+        },
+        /** Width on screen of a line of HUD text at `scale` (layout checks). */
+        textW: (str: string, scale = 1) => this.textW(str, scale),
+        /** The pending tap (a second tap there tosses), for the capture script. */
+        lastTap: () => this.lastTap,
         /** Fire the next shot as a ball dropped straight into the boat. */
         dropInBoat: () => {
           const boat = this.world.boat;
@@ -1641,6 +1820,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           this.shotItem = this.queue.shift()!;
           this.state = "flight";
           this.shotScore = 0;
+          this.shotFreeScore = 0;
           this.spawnBall(x, y0, 0, 0);
           this.hudDirty = true;
           return true;
