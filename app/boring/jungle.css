@@ -138,6 +138,7 @@ html { scroll-behavior: smooth; }
   color: var(--ink-dark);
   white-space: nowrap;
   flex-shrink: 0;
+  min-height: 44px;
   transition: color 600ms ease;
 }
 .rail.scrolled .brand { color: var(--ink-light); }
@@ -252,7 +253,7 @@ html { scroll-behavior: smooth; }
   color: var(--ink-light);
 }
 .rail-menu-panel a {
-  padding: 11px 12px;
+  padding: 12px;
   border-radius: 8px;
   opacity: 0.9;
   transition: background 140ms, color 140ms;
@@ -295,6 +296,8 @@ section {
   padding: 96px 0 112px;
   scroll-margin-top: 64px;
 }
+/* Sections receive focus from code after an in-page jump; no ring for that */
+.boring-page section:focus { outline: none; }
 @media (max-width: 880px) {
   section { padding: 64px 0 72px; }
 }
@@ -325,8 +328,9 @@ section {
 .projects::before {
   background: linear-gradient(to bottom,
     #7f9c77 0px,
-    #5a7952 110px,
-    #4c6b46 280px,
+    #4f6e48 60px,
+    #4a6943 150px,
+    #46653f 280px,
     var(--jungle) 32%,
     var(--jungle-deep) 74%,
     #35321f 100%);
@@ -349,9 +353,9 @@ section {
   display: inline-flex;
   align-items: center;
   gap: 12px;
-  opacity: 0.7;
   margin-bottom: 20px;
 }
+#about .seclabel { color: var(--ink-dark-2); }
 .seclabel::before {
   content: '';
   width: 22px;
@@ -369,7 +373,7 @@ section {
   padding-top: 14px;
   padding-bottom: 0;
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: 1fr auto;
   color: var(--ink-dark);
   isolation: isolate;
 }
@@ -405,7 +409,8 @@ section {
    never tree tips; the extra 800 units on the left only show on wide screens.
    --u is the rendered size of one land unit, so text can keep clear of it. */
 .hero {
-  --rail-h: 58px;
+  /* rail = 44px tap targets + 2 x 8px padding + 1px border */
+  --rail-h: 61px;
   --land-h: clamp(360px, 70vh, 820px);
   --u: max(100vw / 2400, var(--land-h) / 750);
   /* tallest land behind the text column (Mt Tam), in land units */
@@ -450,11 +455,14 @@ section {
   12%  { opacity: 1; }
   100% { transform: translateX(112vw); opacity: 1; }
 }
-.cloud.c1 { --y: 8%;  --w: clamp(200px, 20vw, 380px); --x0: 50vw; --rest: 60vw; --dur: 170s; --delay: -50s; }
-.cloud.c2 { --y: 21%; --w: clamp(110px, 10vw, 190px); --x0: 56vw; --rest: 82vw; --dur: 140s; --delay: -95s; --o: 0.9; }
-.cloud.c3 { --y: 33%; --w: clamp(220px, 24vw, 460px); --x0: 48vw; --rest: 54vw; --dur: 220s; --delay: -60s; --o: 0.85; }
-.cloud.c4 { --y: 46%; --w: clamp(180px, 18vw, 340px); --x0: 62vw; --rest: 72vw; --dur: 260s; --delay: -190s; --o: 0.65; }
-.cloud.c5 { --y: 14%; --w: clamp(90px, 7vw, 140px);   --x0: 74vw; --rest: 90vw; --dur: 190s; --delay: -150s; --o: 0.8; }
+.cloud.c1 { --y: 7%;  --w: clamp(220px, 22vw, 420px); --x0: 50vw; --rest: 58vw; --dur: 170s; --delay: -50s; }
+.cloud.c2 { --y: 18%; --w: clamp(100px, 9vw, 170px);  --x0: 58vw; --rest: 88vw; --dur: 140s; --delay: -95s; --o: 0.9; }
+.cloud.c3 { --y: 34%; --w: clamp(240px, 26vw, 500px); --x0: 48vw; --rest: 50vw; --dur: 220s; --delay: -60s; --o: 0.8; }
+.cloud.c4 { --y: 45%; --w: clamp(120px, 11vw, 220px); --x0: 62vw; --rest: 77vw; --dur: 260s; --delay: -190s; --o: 0.6; }
+.cloud.c5 { --y: 25%; --w: clamp(130px, 11vw, 210px); --x0: 70vw; --rest: 64vw; --dur: 190s; --delay: -150s; --o: 0.85; }
+/* the thin streaks are squashed further, so they read as stratus, not puffs */
+.cloud.c3 img { transform: scaleY(0.8); }
+.cloud.c4 img { transform: scaleY(0.6); }
 
 /* Light aircraft: flies the right half of the sky only */
 .plane {
@@ -516,7 +524,7 @@ section {
   gap: 10px 14px;
   color: var(--ink-dark);
   opacity: 0.9;
-  padding-top: 24px;
+  margin-bottom: 6px;
 }
 .hero-status .live-dot {
   width: 7px; height: 7px;
@@ -530,10 +538,11 @@ section {
   50%     { box-shadow: 0 0 0 5px rgba(74,138,58,0.10), 0 0 14px rgba(74,138,58,0.6); }
 }
 .hero-status .sep { opacity: 0.38; }
+.hero-status > span:not(.live-dot):not(.sep) { white-space: nowrap; }
 
 .hero::before {
   content: '';
-  grid-row: 2;
+  grid-row: 1;
 }
 
 .hero-content {
@@ -622,15 +631,17 @@ h1.name .word.last {
   opacity: 0.9;
 }
 
+@media (max-width: 760px) {
+  .hero { --rail-h: 57px; }
+}
 @media (max-width: 880px) {
   .hero {
-    --rail-h: 56px;
     --land-h: clamp(300px, 50svh, 470px);
     /* the redwood stand is the tallest thing under the text on a phone */
     --land-guard: 350;
   }
-  /* foreground stand a size smaller, so the trees take about a quarter of the width */
-  .atmos .land.near { height: calc(var(--land-h) * 0.8); width: 116%; }
+  /* foreground stand a size smaller, anchored to the right edge so whole trees show */
+  .atmos .land.near { height: calc(var(--land-h) * 0.8); }
   .atmos .fog { height: 48px; }
   .hero-status { font-size: 10px; gap: 8px 10px; }
   .hero-content { gap: 14px; }
@@ -639,16 +650,40 @@ h1.name .word.last {
   .cloud.c1 { --y: 12.5%; --w: 140px; --x0: 54vw; --rest: 62vw; }
   .cloud.c2, .cloud.c3, .cloud.c4, .cloud.c5 { display: none; }
 }
+/* Phones: the first item gets its own row, the other two share the second row
+   with their separator, so no row starts or ends on a dot. */
 @media (max-width: 520px) {
-  .hero-status .sep { display: none; }
-  .hero-status { gap: 6px 14px; }
+  .hero-status { gap: 6px 10px; }
+  .hero-status .sep:nth-child(3) { flex-basis: 100%; height: 0; overflow: hidden; }
+}
+@media (max-width: 380px) {
+  .hero-status { letter-spacing: 0.12em; gap: 6px 8px; }
+}
+/* Tall and portrait screens: a bigger landscape, so the art fills the extra
+   height instead of leaving a band of empty sky. */
+@media (min-height: 1300px) and (min-aspect-ratio: 4/5) {
+  .hero { --land-h: clamp(360px, 70vh, 1080px); }
+}
+@media (max-aspect-ratio: 4/5) and (min-width: 600px) {
+  .hero { --land-h: clamp(360px, 58svh, 680px); --land-guard: 430; }
+  .atmos .land.near { height: var(--land-h); }
+}
+@media (max-aspect-ratio: 4/5) and (max-width: 599px) {
+  .hero { --land-h: clamp(300px, 54svh, 520px); --land-guard: 380; }
+  .atmos .land.near { height: calc(var(--land-h) * 0.88); }
 }
 /* Short screens (phones held sideways): one-line name, a shallower land
    strip, so some hills and the sun still show on the first screen. */
+/* Laptop-height screens: a little less air between the lines, so the
+   whole hero still fits the first screen */
+@media (max-height: 760px) and (min-width: 881px) {
+  .hero-content { gap: 13px; }
+  .hero-status { margin-bottom: 2px; }
+}
 @media (max-height: 500px) and (min-width: 560px) {
-  .hero { --land-h: clamp(190px, 48vh, 260px); --land-guard: 250; }
+  .hero { --land-h: clamp(190px, 48vh, 260px); --land-guard: 250; padding-top: 6px; }
+  .hero-status { margin-bottom: 0; }
   .atmos .land.near { width: 100%; }
-  .hero-status { padding-top: 10px; }
   h1.name { flex-direction: row; flex-wrap: wrap; gap: 0 0.28em; font-size: clamp(44px, 8vw, 72px); margin-bottom: 0; }
   h1.name .word.last { margin-left: 0; }
   .hero-content { gap: 10px; }
@@ -859,7 +894,7 @@ h1.name .word.last {
   font-size: 10.5px;
   letter-spacing: 0.18em;
   text-transform: uppercase;
-  color: #b6e0a4;
+  color: #d6f2c8;
   padding: 5px 10px;
   border: 1px solid currentColor;
   display: inline-flex;
@@ -918,7 +953,8 @@ h1.name .word.last {
   font-size: 10.5px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: var(--ink-mid);
+  color: var(--ink-light);
+  opacity: 0.85;
   margin-bottom: 6px;
 }
 .ph-cells .v {
@@ -931,7 +967,8 @@ h1.name .word.last {
   font-size: 10.5px;
   text-transform: uppercase;
   letter-spacing: 0.1em;
-  color: var(--ink-mid);
+  color: var(--ink-light);
+  opacity: 0.85;
   margin-left: 6px;
 }
 
@@ -1175,20 +1212,21 @@ h1.name .word.last {
    CLOSER  (connect)
    ═══════════════════════════════════════════════ */
 .cta.closer {
-  padding-top: 72px;
+  padding-top: 56px;
   padding-bottom: 56px;
   color: var(--ink-light);
 }
 .cta-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, auto);
-  gap: 48px;
-  align-items: end;
+  grid-template-columns: minmax(0, 600px) minmax(300px, 480px);
+  justify-content: start;
+  gap: 48px clamp(48px, 7vw, 120px);
+  align-items: center;
 }
 @media (max-width: 980px) {
   .cta-grid { grid-template-columns: 1fr; gap: 28px; align-items: start; }
 }
-.cta h4 {
+.cta .cta-title {
   font-family: var(--display);
   font-weight: 400;
   font-size: clamp(28px, 4.2vw, 60px);
@@ -1199,12 +1237,12 @@ h1.name .word.last {
   margin-bottom: 20px;
   text-wrap: balance;
 }
-.cta h4 em {
+.cta .cta-title em {
   font-style: normal;
   color: var(--gold);
 }
 .cta .seclabel { color: #ffb085; opacity: 1; }
-.projects .seclabel { opacity: 0.85; }
+.projects .seclabel { color: var(--ink-cream); }
 .cta p {
   font-family: var(--serif);
   font-size: 16px;
@@ -1255,19 +1293,19 @@ h1.name .word.last {
 }
 .cta-also a {
   display: inline-block;
-  padding: 13px 0;
+  padding: 14px 0;
   color: var(--ink-cream);
-  border-bottom: 1px solid rgba(248,239,217,0.18);
-  padding-bottom: 1px;
-  transition: color 160ms, border-color 160ms;
+  text-decoration: underline;
+  text-decoration-color: rgba(248,239,217,0.3);
+  text-underline-offset: 4px;
+  transition: color 160ms, text-decoration-color 160ms;
 }
-.cta-also a:hover { color: var(--rust); border-color: var(--rust); }
+.cta-also a:hover { color: var(--rust); text-decoration-color: var(--rust); }
 
 .cta-grid-cells {
   display: grid;
-  grid-template-columns: repeat(2, minmax(120px, 180px));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   border-top: 1px solid rgba(248,239,217,0.18);
-  margin-top: 18px;
 }
 .cta-grid-cells .cell {
   padding: 12px 16px 12px 0;
@@ -1287,7 +1325,7 @@ h1.name .word.last {
 }
 .cta-grid-cells .v {
   font-family: var(--serif);
-  font-size: 15px;
+  font-size: 17px;
   color: var(--ink-cream);
 }
 

@@ -1,9 +1,23 @@
 import type { Metadata } from 'next'
 import './jungle.css'
 
+const TITLE = 'Roger Flores, Software Engineer'
+const DESCRIPTION = 'Roger Flores, an AI engineer in the SF Bay Area. Building AI agents at LiveFlow, plus side projects like Podium and Talent Search.'
+
 export const metadata: Metadata = {
-  title: 'Roger Flores, Software Engineer',
-  description: 'AI engineer in the SF Bay Area. Building Podium, a RAG assistant with bring-your-own-key architecture.',
+  title: TITLE,
+  description: DESCRIPTION,
+  openGraph: {
+    title: TITLE,
+    description: DESCRIPTION,
+    url: 'https://rogerflores.dev/boring',
+    type: 'website',
+  },
+  twitter: {
+    card: 'summary',
+    title: TITLE,
+    description: DESCRIPTION,
+  },
 }
 
 export default function BoringLayout({ children }: { children: React.ReactNode }) {

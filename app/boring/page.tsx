@@ -58,18 +58,9 @@ export default function Boring() {
         {/* ═══════════ HERO ═══════════ */}
         <section className="hero">
 
-          <div className="hero-status">
-            <span className="live-dot" aria-hidden="true" />
-            <span>AI agents @ LiveFlow</span>
-            <span className="sep">·</span>
-            <span>Builds, ships, answers pages</span>
-            <span className="sep">·</span>
-            <span>SF Bay Area</span>
-          </div>
-
           {/* Atmosphere: layered vector dusk over the Bay (smooth SVG, never pixel art) */}
           <div className="atmos" aria-hidden="true">
-            <div className="px-wrap" data-parallax="0.03">
+            <div className="px-wrap" data-parallax="0.18">
               <img className="land" src="/boring/hero-sun.svg" alt="" />
             </div>
 
@@ -78,25 +69,27 @@ export default function Boring() {
             <div className="cloud c2"><img src="/boring/cloud-b.svg" alt="" /></div>
             <div className="cloud c3"><img src="/boring/cloud-c.svg" alt="" /></div>
             <div className="cloud c4"><img src="/boring/cloud-c.svg" alt="" /></div>
-            <div className="cloud c5"><img src="/boring/cloud-b.svg" alt="" /></div>
+            <div className="cloud c5"><img src="/boring/cloud-d.svg" alt="" /></div>
 
             {/* A small high-wing trainer */}
             <div className="plane"><img src="/boring/plane.svg" alt="" /></div>
 
-            {/* Landscape layers, back to front. Birds share the land's frame so they stay in front of the sun. */}
-            <div className="px-wrap" data-parallax="0.03">
+            {/* Landscape layers, back to front. Birds share the land's frame so they stay in front of the sun.
+                Parallax: distant layers lag behind the scroll (larger rate), the meadow stays put. */}
+            <div className="px-wrap" data-parallax="0.14">
               <img className="land" src="/boring/hero-far.svg" alt="" />
             </div>
-            <div className="px-wrap birds-wrap" data-parallax="0.03">
+            <div className="px-wrap birds-wrap" data-parallax="0.14">
               <img className="land birds" src="/boring/birds.svg" alt="" />
             </div>
-            <div className="px-wrap" data-parallax="0.06">
+            <div className="px-wrap" data-parallax="0.09">
               <img className="land" src="/boring/hero-mid.svg" alt="" />
             </div>
-            <div className="px-wrap" data-parallax="0.1">
+            <div className="px-wrap" data-parallax="0.04">
               <img className="land" src="/boring/hero-ridge.svg" alt="" />
             </div>
-            <div className="px-wrap" data-parallax="0.16">
+            {/* The nearest layer never moves, so the meadow always meets the About mist */}
+            <div className="px-wrap">
               <img className="land near" src="/boring/hero-near.svg" alt="" />
             </div>
             <div className="fog" />
@@ -104,6 +97,14 @@ export default function Boring() {
 
           {/* Hero content */}
           <div className="hero-content">
+            <div className="hero-status">
+              <span className="live-dot" aria-hidden="true" />
+              <span>AI agents @ LiveFlow</span>
+              <span className="sep" aria-hidden="true">·</span>
+              <span>Builds, ships, answers pages</span>
+              <span className="sep" aria-hidden="true">·</span>
+              <span>SF Bay Area</span>
+            </div>
             <h1 className="name">
               <span className="word">Roger</span>
               <span className="word last">Flores</span>
@@ -126,8 +127,8 @@ export default function Boring() {
               <p>
                 I&apos;m an AI engineer in the SF Bay Area. Northeastern CS, then
                 production work for Fortune 500s and county governments. These
-                days I&apos;m a software engineer building AI agents @
-                LiveFlow, and building projects that solve problems for friends
+                days I&apos;m a software engineer building AI agents at
+                LiveFlow, and making projects that solve problems for friends
                 and family.
               </p>
               <p>
@@ -203,7 +204,7 @@ export default function Boring() {
                   <span className="url">podium.rogerflores.dev</span>
                 </div>
                 <div className="pthumb pthumb-tall">
-                  <img src="/screenshots/podium.png" alt="Podium screenshot" />
+                  <img src="/screenshots/podium.png" alt="" />
                 </div>
               </div>
             </div>
@@ -217,7 +218,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">experiments.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/experiments.png" alt="Experiments screenshot" />
+                  <img src="/screenshots/experiments.png" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Experiments <span className="badge live">Live</span></div>
@@ -233,7 +234,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">longdle.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/longdle.png" alt="Longdle screenshot" />
+                  <img src="/screenshots/longdle.png" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Longdle <span className="badge live">Live</span></div>
@@ -249,7 +250,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">property.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/property.png" alt="Property screenshot" />
+                  <img src="/screenshots/property.png" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Property <span className="badge wip">Discontinued</span></div>
@@ -265,7 +266,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">short.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/short.png" alt="Short screenshot" />
+                  <img src="/screenshots/short.png" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Short <span className="badge live">Live</span></div>
@@ -280,7 +281,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">github.com/RogerFlores3113/talent-tracker</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/talent-search.svg" alt="Talent Search illustration" />
+                  <img src="/screenshots/talent-search.svg" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Talent Search <span className="badge live">Released</span></div>
@@ -296,7 +297,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">localhost · job app tracker</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/job-app-tracker.svg" alt="Job App Tracker illustration" />
+                  <img src="/screenshots/job-app-tracker.svg" alt="Mockup of Job App Tracker's Today list and job board" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Job App Tracker <span className="badge wip">Private</span></div>
@@ -319,10 +320,10 @@ export default function Boring() {
                       <rect x="60" y="54" width="200" height="120" rx="4" />
                       <rect x="90" y="74" width="200" height="120" rx="4" />
                     </g>
-                    <g stroke="#c25a30" strokeWidth="2" fill="none" strokeLinecap="round">
-                      <path d="M50 50 L80 70" />
-                      <path d="M80 90 L110 110" />
-                      <path d="M110 130 L140 150" />
+                    <g stroke="#e89c5e" strokeWidth="2" fill="none" strokeLinecap="round">
+                      <path d="M188 106 L182 101" />
+                      <path d="M186 116 L178 115" />
+                      <path d="M195 100 L193 93" />
                     </g>
                     <g fill="#f4ead0">
                       <path d="M200 110 L210 124 L204 124 L208 134 L204 136 L200 126 L196 130 Z" />
@@ -351,7 +352,7 @@ export default function Boring() {
           <div className="seclabel">Say hi</div>
           <div className="cta-grid">
             <div>
-              <h4>Not job hunting, but <em>happy to connect</em>.</h4>
+              <h2 className="cta-title">Not job hunting, but <em>happy to connect</em>.</h2>
               <p>
                 I&apos;m not looking for a new role right now, but I&apos;m
                 always up for meeting new people. Find me on LinkedIn or drop

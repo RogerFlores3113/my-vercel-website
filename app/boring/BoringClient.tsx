@@ -89,8 +89,11 @@ export function BoringClient() {
     const rail = document.querySelector('.rail') as HTMLElement | null
     const hero = document.querySelector('.hero') as HTMLElement | null
     if (rail && hero) {
+      /* The rail stays light over the hero and the pale About band, and turns
+         dark once the forest-green Projects band reaches it. */
+      const about = document.getElementById('about')
       const onScroll = () =>
-        rail.classList.toggle('scrolled', hero.getBoundingClientRect().bottom < 80)
+        rail.classList.toggle('scrolled', (about ?? hero).getBoundingClientRect().bottom < 80)
       window.addEventListener('scroll', onScroll, { passive: true })
       onScroll()
       return () => window.removeEventListener('scroll', onScroll)
@@ -99,6 +102,8 @@ export function BoringClient() {
 
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    /* No parallax on touch screens: it costs frames and adds nothing there */
+    if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) return
     const hero = document.querySelector('.hero') as HTMLElement | null
     const layers = document.querySelectorAll<HTMLElement>('.atmos [data-parallax]')
     if (!layers.length || !hero) return
@@ -137,6 +142,12 @@ export function BoringClient() {
       const t = e.target as HTMLElement
       if (!menu.contains(t) || t.closest('.rail-menu-panel a')) menu.open = false
     }
+    /* Close when keyboard focus moves out of the menu, so the panel never covers it.
+       A null relatedTarget (a click on something unfocusable) is left to onClick. */
+    const onFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget as Node | null
+      if (menu.open && next && !menu.contains(next)) menu.open = false
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && menu.open) {
         menu.open = false
@@ -145,9 +156,11 @@ export function BoringClient() {
     }
     document.addEventListener('click', onClick)
     document.addEventListener('keydown', onKey)
+    menu.addEventListener('focusout', onFocusOut)
     return () => {
       document.removeEventListener('click', onClick)
       document.removeEventListener('keydown', onKey)
+      menu.removeEventListener('focusout', onFocusOut)
     }
   }, [])
 
@@ -166,6 +179,9 @@ export function BoringClient() {
       const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
       window.scrollTo({ top: y, behavior: reduce ? 'auto' : 'smooth' })
       history.replaceState(null, '', '#' + id)
+      /* Move keyboard focus with the jump, so the next Tab continues from there */
+      if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
+      target.focus({ preventScroll: true })
     }
     document.addEventListener('click', handleClick)
     return () => document.removeEventListener('click', handleClick)
