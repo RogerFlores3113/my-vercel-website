@@ -1238,3 +1238,93 @@ a {
     transition: none;
   }
 }
+
+/* ============================================
+   COCONUT TOSS (third scene)
+   ============================================ */
+
+/* "< Lakeshore": top-left, the same keycap as the pause button. */
+.gm-toss-back {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: 12px;
+  z-index: 60;
+  height: 46px;
+  padding: 0 14px 2px 14px;
+  font-size: 16px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+/* Panels over the board: lighter than the sign modals, so the board shows. */
+.gm-toss-backdrop {
+  background: rgba(10, 12, 9, 0.5);
+}
+
+.gm-toss-backdrop--light {
+  background: rgba(10, 12, 9, 0.3);
+}
+
+/* Toss panels use the full 3x plank (2x under 520px): their titles are
+   longer than "Paused". */
+.gm-toss-banner {
+  margin: -30px auto 6px;
+}
+
+.gm-toss .gm-title {
+  max-width: 212px;
+  font-size: 22px;
+}
+
+@media (max-width: 520px) {
+  .gm-banner.gm-toss-banner { margin: -22px auto 8px; }
+  .gm-toss .gm-title { max-width: 150px; font-size: 17px; }
+}
+
+.gm-toss-body {
+  margin: 10px 4px 16px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 16px;
+  line-height: 1.45;
+  color: #f5eecc;
+  text-align: center;
+}
+
+.gm-toss-rows {
+  margin: 0 8px 18px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 18px;
+  color: #f5eecc;
+}
+
+.gm-toss-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 0;
+}
+
+.gm-toss-row dt { color: #cbbf9a; }
+.gm-toss-row dd { margin: 0; color: #ffe27a; }
+
+/* Short landscape phones: the 2x plank and tighter text so the toss panels
+   fit in about 390px of height. */
+@media (max-height: 480px) {
+  .gm-banner.gm-toss-banner {
+    width: 192px;
+    height: 96px;
+    padding-top: 42px;
+    background-size: 192px 96px;
+    margin: -22px auto 2px;
+  }
+  .gm-toss .gm-title { max-width: 150px; font-size: 17px; }
+  .gm-toss-body { margin: 4px 4px 10px; font-size: 14px; line-height: 1.35; }
+  .gm-toss-rows { margin-bottom: 10px; font-size: 16px; }
+  .gm-toss-row { padding: 2px 0; }
+  /* Wider panel with the buttons side by side, to save height. */
+  .gm-toss.gm-menu { width: min(560px, 100%); padding-bottom: 2px; }
+  .gm-toss .gm-menu-items { flex-direction: row; gap: 12px; }
+  .gm-toss .gm-menu-items > .px-key--wide { flex: 1 1 0; width: auto; justify-content: center; }
+  .gm-toss .px-key--wide { padding-top: 6px; padding-bottom: 4px; font-size: 16px; }
+  .gm-toss-backdrop { padding: 6px; }
+}

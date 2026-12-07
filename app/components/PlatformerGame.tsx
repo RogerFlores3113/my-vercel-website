@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type * as PhaserNS from "phaser";
 import { GameLoader } from "./GameLoader";
 import { GITHUB_URL, LINKEDIN_URL } from "@/app/lib/socialLinks";
-import { Modal, EscMenu, TouchControls } from "./GameOverlays";
+import { Modal, EscMenu, TouchControls, TossPanel, TossBackButton } from "./GameOverlays";
+import { makePeggleScene, COCONUT_TOSS_KEY, type PegglePanel } from "./peggle/PeggleScene";
 import {
   loadPixelFont, rasterPixelText, platePixelText, upscaleArt,
   TEXT_LINE, TR, CREAM, INK, OUTLINE,
@@ -12,7 +13,8 @@ import {
 } from "./pixelText";
 
 // ─── Room config (order = left-to-right in the world) ─────────────────────────
-// Walk off the right edge of the grove into the lakeshore, and back.
+// Walk off the right edge of the grove into the lakeshore, and back. Past the
+// lakeshore's right edge is Coconut Toss, a scene of its own (peggle/).
 const ROOMS = [
   { key: "grove" },
   { key: "lakeshore" },
@@ -175,6 +177,10 @@ export function PlatformerGame() {
   const [isTouch,    setIsTouch]    = useState(false);
   const modalRef   = useRef<string | null>(null);
   const escMenuRef = useRef(false);
+  // Which kind of scene is running (rooms show the d-pad; Coconut Toss uses
+  // direct touch and a back button), and the Coconut Toss panel, if any.
+  const [sceneKind,  setSceneKind]  = useState<string>("room");
+  const [tossPanel,  setTossPanel]  = useState<PegglePanel | null>(null);
 
   // Detect touch / small-screen devices so we can show on-screen controls.
   // The Phaser game is keyboard-only otherwise — unplayable on a phone.
@@ -193,7 +199,7 @@ export function PlatformerGame() {
   // while an overlay is open: Phaser captures (preventDefault) arrows, space
   // and Enter, which would otherwise be swallowed inside the modal.
   useEffect(() => {
-    const open = modal !== null || showEscMenu;
+    const open = modal !== null || showEscMenu || tossPanel !== null;
     modalRef.current   = modal;
     escMenuRef.current = showEscMenu;
     uiOpenRef.current  = open;
@@ -207,7 +213,19 @@ export function PlatformerGame() {
         for (const s of game.scene.getScenes(true)) s.input.keyboard?.resetKeys();
       }
     }
-  }, [modal, showEscMenu]);
+  }, [modal, showEscMenu, tossPanel]);
+
+  // Coconut Toss tells React when it starts and stops, and which panel to show.
+  useEffect(() => {
+    const onScene = (e: Event) => setSceneKind((e as CustomEvent<{ kind: string }>).detail?.kind ?? "room");
+    const onPanel = (e: Event) => setTossPanel((e as CustomEvent<PegglePanel | null>).detail ?? null);
+    window.addEventListener("game-scene", onScene);
+    window.addEventListener("peggle-panel", onPanel);
+    return () => {
+      window.removeEventListener("game-scene", onScene);
+      window.removeEventListener("peggle-panel", onPanel);
+    };
+  }, []);
 
   // ESC: "game-esc" closes the modal if open, else closes the ESC menu if open,
   // else opens it. Escape is read here on window (not via Phaser) so it works
@@ -282,7 +300,9 @@ export function PlatformerGame() {
         signs: SignDef[];
         socials?: SocialDef[];
         spawn?: { x: X; top: number };      // first visit only
-        exit: { to: number; side: "left" | "right"; label: string };
+        // Ways out of the room: walking off that edge (or pressing the key at
+        // its signpost) goes to the scene `to`. At most one per side.
+        exits: Array<{ to: string; side: "left" | "right"; label: string }>;
       };
       const SOCIALS: SocialDef[] = [
         { xFrac: 0.25, url: LINKEDIN_URL, label: "LinkedIn" },
@@ -312,7 +332,7 @@ export function PlatformerGame() {
             { x: [0.5, 290],  modalId: "projects" },
           ],
           socials: SOCIALS,
-          exit: { to: 1, side: "right", label: "Lakeshore" },
+          exits: [{ to: "lakeshore", side: "right", label: "Lakeshore" }],
         },
         { // 1 lakeshore — a pavilion by the water
           name: "lakeshore",
@@ -329,10 +349,15 @@ export function PlatformerGame() {
           ],
           signs: [
             { x: [0.5, -380], modalId: "about"   },
-            { x: [0.5, 400],  modalId: "reading" },
+            // Left of where it stood before the Coconut Toss post took the
+            // right edge, so the two boards never touch on a 1280px world.
+            { x: [0.5, 320],  modalId: "reading" },
           ],
           socials: SOCIALS,
-          exit: { to: 0, side: "left", label: "Grove" },
+          exits: [
+            { to: "grove", side: "left", label: "Grove" },
+            { to: COCONUT_TOSS_KEY, side: "right", label: "Coconut Toss" },
+          ],
         },
       ];
       const atX = (x: X, width: number) => Math.round(x[0] * width + x[1]);
@@ -388,12 +413,13 @@ export function PlatformerGame() {
         private readonly LS_CUE_Y = 72;       // landscape: cue lane, screen px under the HUD
         // Builds (once) a plated cue texture for a label; set in create().
         private cueTex: ((key: string, s: string) => void) | null = null;
-        // The exit signpost: board centre and extent (world x), its chevron
-        // and its keycap.
-        private exitPost: {
+        // The exit signposts: board centre and extent (world x), its chevron
+        // and its keycap, one per exit.
+        private exitPosts: Array<{
+          side: "left" | "right"; to: string;
           x: number; l: number; r: number;
           chevron: Phaser.GameObjects.Image; hint: Phaser.GameObjects.Image; shown: boolean;
-        } | null = null;
+        }> = [];
         // Native px the hero tree is sunk into the grass (tall views).
         private treeSink = 0;
         // The shrine's top roof: its finial's x and the roof plank's surface
@@ -503,7 +529,7 @@ export function PlatformerGame() {
           this.socialCues     = { left: null, right: null };
           this.cueLaneY       = 0;
           this.cueTex         = null;
-          this.exitPost       = null;
+          this.exitPosts      = [];
           this.treeSink       = 0;
           this.finial         = null;
           this.roomStart      = 0;
@@ -1284,8 +1310,7 @@ export function PlatformerGame() {
           // The board names the other room and points at the edge. A bobbing
           // chevron above it (never the "!" of a readable sign) shows the way;
           // standing at the post shows the keycap, and pressing it walks there.
-          {
-            const ex = theme.exit;
+          for (const ex of theme.exits) {
             const a = this.arrowSignTexture(ex.label, ex.side);
             const visL = (() => {
               const src = this.textures.get(a.key).getSourceImage() as HTMLCanvasElement;
@@ -1315,9 +1340,10 @@ export function PlatformerGame() {
             const hint = this.add.image(mx, my, keycap)
               .setOrigin(0.5, 1).setScale(S / TR).setAlpha(0).setDepth(D_HINT + 0.1);
             this.tweens.add({ targets: hint, y: hint.y - 2, duration: 600, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
-            this.exitPost = {
+            this.exitPosts.push({
+              side: ex.side, to: ex.to,
               x: mx, l: left + visL[0] * S, r: left + visL[1] * S, chevron: chev, hint, shown: false,
-            };
+            });
           }
 
           const onModal = (e: Event) => {
@@ -1380,10 +1406,11 @@ export function PlatformerGame() {
               cueTex(`edge-l-${d.modalId}`, `< ${d.name}`);
               cueTex(`edge-r-${d.modalId}`, `${d.name} >`);
             }
-            // The other room, past this room's exit edge: named as on the post.
-            const ex = theme.exit;
-            cueTex(ex.side === "right" ? "edge-r-room" : "edge-l-room",
-              ex.side === "right" ? `${ex.label} >` : `< ${ex.label}`);
+            // The other rooms, past this room's exit edges: named as on the posts.
+            // (Texture keys are shared by every scene, so they carry the label.)
+            for (const ex of theme.exits)
+              cueTex(ex.side === "right" ? `edge-r-room-${ex.label}` : `edge-l-room-${ex.label}`,
+                ex.side === "right" ? `${ex.label} >` : `< ${ex.label}`);
             const cues = [this.edgeCues.left, this.edgeCues.right];
             if (this.socialLinks.length) {
               this.socialCues.left  = mk("<", "soc-cue-left", 0);
@@ -1496,11 +1523,12 @@ export function PlatformerGame() {
           // tree), so the view opens at rest with the signs above the buttons.
           const spawn = this.firstVisit && theme.spawn
             ? (this.landscape ? { x: theme.spawn.x, top: this.treeSink * S - 4 } : theme.spawn) : undefined;
-          const post = this.exitPost;
+          const postL = this.exitPosts.find(p => p.side === "left");
+          const postR = this.exitPosts.find(p => p.side === "right");
           let startX = this.resumeX !== null ? Math.max(40, Math.min(width - 40, this.resumeX))
             : spawn ? atX(spawn.x, width)
-            : this.entryFromLeft ? (post && theme.exit.side === "left" ? post.r + 40 : 60)
-            : (post && theme.exit.side === "right" ? post.l - 40 : width - 60);
+            : this.entryFromLeft ? (postL ? postL.r + 40 : 60)
+            : (postR ? postR.l - 40 : width - 60);
           // Landscape first visit: nudge the spawn (the camera centres on it)
           // so both sign labels open fully in view where they fit (740 wide
           // clipped "Projects").
@@ -1788,8 +1816,7 @@ export function PlatformerGame() {
           }
 
           // ── Exit signpost: keycap when standing at it; the key walks on ────────
-          const ep = this.exitPost;
-          if (ep) {
+          for (const ep of this.exitPosts) {
             const at = nearSignIdx < 0 && nearGround && !uiOpen && this.player.x > ep.l - 24 && this.player.x < ep.r + 24;
             if (at !== ep.shown) {
               ep.shown = at;
@@ -1797,8 +1824,7 @@ export function PlatformerGame() {
               this.tweens.add({ targets: ep.hint, alpha: at ? 1 : 0, duration: 80 });
             }
             if (at && actionPressed) {
-              const ex = THEMES[this.roomIndex].exit;
-              this.startTransition(ex.to, ex.side === "right");
+              this.startTransition(ep.to, ep.side === "right");
               return;
             }
           }
@@ -1862,13 +1888,14 @@ export function PlatformerGame() {
             place(cues.right, ri, "r");
           };
           // Signs: on the dark soil just under the grass line.
-          // The other room counts as one more item just past the exit edge.
+          // Each other room counts as one more item just past its exit edge.
           {
             const items: Array<{ x: number; key: string; rect?: readonly [number, number, number, number] }> =
               this.signDefs.map((d, i) => ({ x: d.x, key: d.modalId, rect: this.signLabelRects[i] }));
-            const exitRight = THEMES[this.roomIndex].exit.side === "right";
-            const past = { x: exitRight ? width + 80 : -80, key: "room" };
-            if (exitRight) items.push(past); else items.unshift(past);
+            for (const ex of THEMES[this.roomIndex].exits) {
+              if (ex.side === "right") items.push({ x: width + 80, key: `room-${ex.label}` });
+              else items.unshift({ x: -80, key: `room-${ex.label}` });
+            }
             updateCues(this.edgeCues, items.map(d => d.x), i => items[i].key, this.cueLaneY, items.map(d => d.rect));
           }
           // Social tiles: every tile whose centre is out of view is named, in
@@ -1914,18 +1941,21 @@ export function PlatformerGame() {
             }));
           }
 
-          // Room exits
+          // Room exits: walking off an edge with an exit goes there.
           const half  = (body.width / 2) + 8;
-          if (this.player.x < -half + 4 && this.roomIndex > 0) {
-            this.startTransition(this.roomIndex - 1, false);
-          } else if (this.player.x > width + half - 4 && this.roomIndex < ROOMS.length - 1) {
-            this.startTransition(this.roomIndex + 1, true);
+          const exits = THEMES[this.roomIndex].exits;
+          const exitL = exits.find(e => e.side === "left");
+          const exitR = exits.find(e => e.side === "right");
+          if (this.player.x < -half + 4 && exitL) {
+            this.startTransition(exitL.to, false);
+          } else if (this.player.x > width + half - 4 && exitR) {
+            this.startTransition(exitR.to, true);
           }
 
-          // Clamp at world edges (first and last room)
-          if (this.roomIndex === 0)
+          // Clamp at world edges without an exit
+          if (!exitL)
             this.player.x = Math.max(this.player.x, half + 2);
-          if (this.roomIndex === ROOMS.length - 1)
+          if (!exitR)
             this.player.x = Math.min(this.player.x, width - half - 2);
         }
 
@@ -2197,18 +2227,23 @@ export function PlatformerGame() {
           this.scene.restart({ fromLeft: this.entryFromLeft, resumeX: this.player.x });
         }
 
-        private startTransition(nextIndex: number, playerEnteredFromLeft: boolean) {
+        private startTransition(nextKey: string, playerEnteredFromLeft: boolean) {
           this.transitioning = true;
           this.cameras.main.fadeOut(180, 0, 0, 0);
           this.cameras.main.once(
             Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE,
-            () => this.scene.start(ROOMS[nextIndex].key, { fromLeft: playerEnteredFromLeft })
+            () => this.scene.start(nextKey, { fromLeft: playerEnteredFromLeft })
           );
         }
       }
 
       // ── Room scene ────────────────────────────────────────────────────────────
       const roomScenes = ROOMS.map((r, i) => new RoomScene({ key: r.key }, i));
+      const TossScene = makePeggleScene(Phaser, {
+        font: PIXEL_FONT,
+        backKey: "lakeshore",
+        isUiOpen: () => uiOpenRef.current,
+      });
 
       const game = new Phaser.Game({
         type: Phaser.AUTO,
@@ -2224,7 +2259,7 @@ export function PlatformerGame() {
           default: "arcade",
           arcade: { gravity: { x: 0, y: 2000 }, debug: false },
         },
-        scene: roomScenes,
+        scene: [...roomScenes, new TossScene()],
       });
 
       gameRef.current = game;
@@ -2271,6 +2306,16 @@ export function PlatformerGame() {
         <TouchControls
           touchRef={touchRef}
           onPause={() => window.dispatchEvent(new CustomEvent("game-esc"))}
+          roomControls={sceneKind === "room"}
+        />
+      )}
+      {sceneKind === COCONUT_TOSS_KEY && !loading && (
+        <TossBackButton onClick={() => window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "back" } }))} />
+      )}
+      {tossPanel && (
+        <TossPanel
+          panel={tossPanel}
+          onAction={(action) => window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action } }))}
         />
       )}
       <div

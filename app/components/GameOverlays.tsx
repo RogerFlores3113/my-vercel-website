@@ -5,6 +5,7 @@
 // keycap buttons, stone touch buttons) so it matches the pixel art in the scene.
 import { useEffect, useEffectEvent, useRef } from "react";
 import { GITHUB_URL, LINKEDIN_URL, githubRepo } from "@/app/lib/socialLinks";
+import type { PegglePanel, PeggleAction } from "./peggle/PeggleScene";
 
 // ─── Keyboard handling shared by Modal and EscMenu ─────────────────────────────
 // While an overlay is open it owns the keyboard:
@@ -425,8 +426,8 @@ function PixelLabel({ text }: { text: string }) {
 }
 
 export function TouchControls({
-  touchRef, onPause,
-}: { touchRef: React.RefObject<TouchState>; onPause: () => void }) {
+  touchRef, onPause, roomControls = true,
+}: { touchRef: React.RefObject<TouchState>; onPause: () => void; roomControls?: boolean }) {
   // Held button (left/right): set on press, clear on release/cancel.
   const hold = (key: "left" | "right") => ({
     onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); touchRef.current[key] = true; },
@@ -446,6 +447,7 @@ export function TouchControls({
           <path d="M0 0h2v7H0zM4 0h2v7H4z" fill="currentColor" />
         </svg>
       </button>
+      {roomControls && <>
       {/* Left cluster: move left / right */}
       <div className="gm-touch gm-touch--left">
         <button aria-label="Move left"  className="px-touch" {...hold("left")}><PixelArrow dir="left" /></button>
@@ -463,6 +465,68 @@ export function TouchControls({
         <button aria-label="Read sign or open link" className="px-touch" {...oneShot("actionQueued")}><PixelLabel text="READ" /></button>
         <button aria-label="Jump" className="px-touch px-touch--jump" {...oneShot("jumpQueued")}><PixelLabel text="JUMP" /></button>
       </div>
+      </>}
     </>
+  );
+}
+
+// ─── Coconut Toss: back button and panels ───────────────────────────────────────
+// The scene draws the board; these are the DOM bits around it, in the same
+// keycap and wood-panel style as the pause menu.
+export function TossBackButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button onClick={onClick} className="px-key gm-toss-back" aria-label="Back to the lakeshore">
+      <span aria-hidden="true">&lt;</span> Lakeshore
+    </button>
+  );
+}
+
+export function TossPanel({ panel, onAction }: { panel: PegglePanel; onAction: (a: PeggleAction) => void }) {
+  const firstRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { firstRef.current?.focus({ preventScroll: true }); }, [panel]);
+  const fmt = (n: number) => n.toLocaleString("en-US");
+  let title: string;
+  let body: React.ReactNode = null;
+  let rows: Array<[string, string]> = [];
+  let buttons: Array<[PeggleAction, string]>;
+  if (panel.kind === "intro") {
+    title = "Coconut Toss";
+    body = "Aim with your mouse (or drag on a phone) and toss. Light up every orange lantern peg before you run out of shots. Land one in the leaf boat to get it back.";
+    buttons = [["play", "Play"]];
+  } else if (panel.kind === "won") {
+    title = panel.last ? "All clear!" : "Board cleared!";
+    if (panel.last) body = "You cleared all three boards.";
+    rows = [["Board score", fmt(panel.boardScore)], ["Total score", fmt(panel.total)]];
+    buttons = panel.last
+      ? [["again", "Play again"], ["back", "Back to Lakeshore"]]
+      : [["next", "Next board"], ["back", "Back to Lakeshore"]];
+  } else {
+    title = "Out of coconuts";
+    rows = [["Score", fmt(panel.score)], ["Lanterns left", String(panel.left)]];
+    buttons = [["retry", "Try again"], ["back", "Back to Lakeshore"]];
+  }
+  return (
+    <div className={`gm-backdrop gm-toss-backdrop${panel.kind === "intro" ? " gm-toss-backdrop--light" : ""}`}>
+      <div role="dialog" aria-modal="true" aria-labelledby="gm-toss-title" className="px-panel gm-menu gm-toss">
+        <div className="gm-banner gm-toss-banner">
+          <h2 id="gm-toss-title" className="gm-title">{title}</h2>
+        </div>
+        {body && <p className="gm-toss-body">{body}</p>}
+        {rows.length > 0 && (
+          <dl className="gm-toss-rows">
+            {rows.map(([k, v]) => (
+              <div key={k} className="gm-toss-row"><dt>{k}</dt><dd>{v}</dd></div>
+            ))}
+          </dl>
+        )}
+        <div className="gm-menu-items">
+          {buttons.map(([a, label], i) => (
+            <button key={a} ref={i === 0 ? firstRef : undefined} onClick={() => onAction(a)} className="px-key px-key--wide">
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
