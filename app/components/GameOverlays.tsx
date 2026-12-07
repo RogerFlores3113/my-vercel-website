@@ -7,6 +7,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import { GITHUB_URL, LINKEDIN_URL, githubRepo } from "@/app/lib/socialLinks";
 import type { PegglePanel, PeggleAction } from "./peggle/PeggleScene";
 import { rasterPixelText, PIXEL_FONT_FALLBACK, TR } from "./pixelText";
+import { play as sfx, toggleMuted } from "./sfx";
 
 // ─── Keyboard handling shared by Modal and EscMenu ─────────────────────────────
 // While an overlay is open it owns the keyboard:
@@ -17,6 +18,7 @@ import { rasterPixelText, PIXEL_FONT_FALLBACK, TR } from "./pixelText";
 //    after the modal closed, or keep the menu open), and Enter/arrows don't move
 //    the panda or reopen a sign behind the overlay. Default actions (Enter/Space
 //    on a focused button or link, Tab, scrolling) are unaffected.
+//  - M still toggles sound (the page's own M handler never sees the key).
 //  - Focus moves into the dialog on open (off the canvas), Tab is trapped inside
 //    it, and focus goes back to whatever had it before on close.
 function useOverlayKeys(ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
@@ -31,6 +33,10 @@ function useOverlayKeys(ref: React.RefObject<HTMLElement | null>, onClose: () =>
       if (e.key === "Escape") {
         e.preventDefault();
         close();
+        return;
+      }
+      if ((e.key === "m" || e.key === "M") && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        toggleMuted();
         return;
       }
       if (e.key === "Tab" && el) {
@@ -58,6 +64,18 @@ function PixelX() {
   return (
     <svg width="14" height="14" viewBox="0 0 7 7" aria-hidden="true" shapeRendering="crispEdges">
       <path d="M0 0h2v1h1v1h1V1h1V0h2v2H6v1H5v1h1v1h1v2H5V6H4V5H3v1H2v1H0V5h1V4h1V3H1V2H0z" fill="currentColor" />
+    </svg>
+  );
+}
+
+// Pixel speaker for the sound toggle (10x8 grid): sound waves when on, an x when off.
+function PixelSpeaker({ muted }: { muted: boolean }) {
+  return (
+    <svg width="20" height="16" viewBox="0 0 10 8" aria-hidden="true" shapeRendering="crispEdges">
+      <path d="M0 2h2v4H0zM2 1h1v6H2zM3 0h1v8H3z" fill="currentColor" />
+      {muted
+        ? <path d="M6 2h1v1H6zM9 2h1v1H9zM7 3h2v2H7zM6 5h1v1H6zM9 5h1v1H9z" fill="currentColor" />
+        : <path d="M5 3h1v2H5zM6 1h1v1H6zM7 2h1v4H7zM6 6h1v1H6z" fill="currentColor" />}
     </svg>
   );
 }
@@ -270,7 +288,9 @@ export function ModalContent({ id }: { id: string }) {
 }
 
 // ─── ESC menu overlay ──────────────────────────────────────────────────────────
-export function EscMenu({ onClose }: { onClose: () => void }) {
+export function EscMenu({ onClose, muted, onToggleMute }: {
+  onClose: () => void; muted: boolean; onToggleMute: () => void;
+}) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useOverlayKeys(dialogRef, onClose);
   return (
@@ -295,6 +315,14 @@ export function EscMenu({ onClose }: { onClose: () => void }) {
               the two never read as the same word. */}
           <button onClick={onClose} className="px-key px-key--wide">
             Continue
+          </button>
+          <button
+            onClick={onToggleMute}
+            role="switch" aria-checked={!muted} title="Sound on/off (M)"
+            className="px-key px-key--wide"
+          >
+            <PixelSpeaker muted={muted} />
+            Sound: {muted ? "Off" : "On"}
           </button>
           <a
             href="/rflores_resume.pdf"
@@ -457,9 +485,9 @@ export function TouchControls({
       {/* Landscape phones only (CSS): the contacts, between the two clusters.
           The stone row with the framed badges is below the view there. */}
       <div className="gm-touch gm-touch--dock">
-        <a className="px-dock px-dock--linkedin" href={LINKEDIN_URL} target="_blank" rel="noopener noreferrer" aria-label="LinkedIn" />
-        <a className="px-dock px-dock--github" href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub" />
-        <a className="px-dock px-dock--email" href="mailto:rflores3113@gmail.com" aria-label="Email" />
+        <a className="px-dock px-dock--linkedin" href={LINKEDIN_URL} target="_blank" rel="noopener noreferrer" aria-label="LinkedIn" onClick={() => sfx("tick")} />
+        <a className="px-dock px-dock--github" href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub" onClick={() => sfx("tick")} />
+        <a className="px-dock px-dock--email" href="mailto:rflores3113@gmail.com" aria-label="Email" onClick={() => sfx("tick")} />
       </div>
       {/* Right cluster: action (read sign / open link) + jump */}
       <div className="gm-touch gm-touch--right">
@@ -471,13 +499,36 @@ export function TouchControls({
   );
 }
 
+// ─── Sound toggle ─────────────────────────────────────────────────────────────
+// A speaker keycap: top-right on desktop; on touch, left of the pause button
+// in every scene, so it never moves. M does the same.
+export function MuteButton({ muted, onToggle, touch }: {
+  muted: boolean; onToggle: () => void; touch: boolean; room?: boolean;
+}) {
+  const style: React.CSSProperties = {
+    // Above the Coconut Toss panel backdrop (200): sound is what a player wants off on the win or lose screen.
+    position: "fixed", zIndex: 210, touchAction: "manipulation",
+    top: "calc(12px + env(safe-area-inset-top, 0px))",
+    right: touch ? 66 : 12,
+  };
+  return (
+    <button
+      onClick={(e) => { onToggle(); e.currentTarget.blur(); }}
+      aria-label="Mute sound" aria-pressed={muted} title={muted ? "Sound off (M)" : "Sound on (M)"}
+      className="px-key px-key--icon gm-mute" style={style}
+    >
+      <PixelSpeaker muted={muted} />
+    </button>
+  );
+}
+
 // ─── Coconut Toss: back button and panels ───────────────────────────────────────
 // The scene draws the board; these are the DOM bits around it, in the same
 // keycap and wood-panel style as the pause menu.
 export function TossBackButton({ onClick }: { onClick: () => void }) {
   return (
-    <button onClick={onClick} className="px-key gm-toss-back" aria-label="Back to the lakeshore">
-      <span aria-hidden="true">&lt;</span> Lakeshore
+    <button onClick={onClick} className="px-key gm-toss-back" aria-label="Back to the grove">
+      <span aria-hidden="true">&lt;</span> Grove
     </button>
   );
 }
@@ -562,15 +613,15 @@ export function TossPanel({ panel, onAction, isTouch }: {
       ? [["Board score", fmt(panel.boardScore)], ["Total score", fmt(panel.total)]]
       : [["Score", fmt(panel.boardScore)]];
     buttons = panel.last
-      ? [["again", "Play again"], ["back", "Back to Lakeshore"]]
-      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["back", "Back to Lakeshore"]];
+      ? [["again", "Play again"], ["back", "Back to Grove"]]
+      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["back", "Back to Grove"]];
   } else {
     title = "Out of tosses";
     body = panel.left <= 3
       ? `So close! Just ${panel.left} lantern${panel.left === 1 ? "" : "s"} to go.`
       : `${panel.left} lanterns left`;
     rows = [["Score", fmt(panel.score)]];
-    buttons = [["retry", `Retry ${panel.board}`], ["back", "Back to Lakeshore"]];
+    buttons = [["retry", `Retry ${panel.board}`], ["back", "Back to Grove"]];
   }
   return (
     <div className={`gm-backdrop gm-toss-backdrop${panel.kind === "intro" ? " gm-toss-backdrop--light" : ""}`}>

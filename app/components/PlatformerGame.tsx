@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type * as PhaserNS from "phaser";
 import { GameLoader } from "./GameLoader";
 import { GITHUB_URL, LINKEDIN_URL } from "@/app/lib/socialLinks";
-import { Modal, EscMenu, TouchControls, TossPanel, TossBackButton } from "./GameOverlays";
+import { Modal, EscMenu, TouchControls, TossPanel, TossBackButton, MuteButton } from "./GameOverlays";
+import { initSfx, isMuted, onMuteChange, play as sfx, toggleMuted } from "./sfx";
 import { makePeggleScene, COCONUT_TOSS_KEY, type PegglePanel } from "./peggle/PeggleScene";
 import {
   loadPixelFont, rasterPixelText, platePixelText, upscaleArt,
@@ -14,7 +15,8 @@ import {
 
 // ─── Room config (order = left-to-right in the world) ─────────────────────────
 // Walk off the right edge of the grove into the lakeshore, and back. Past the
-// lakeshore's right edge is Coconut Toss, a scene of its own (peggle/).
+// grove's left edge is Coconut Toss, a scene of its own (peggle/), so the
+// world reads Coconut Toss < grove > lakeshore.
 const ROOMS = [
   { key: "grove" },
   { key: "lakeshore" },
@@ -157,6 +159,12 @@ type TouchState = { left: boolean; right: boolean; jumpQueued: boolean; actionQu
 
 // Signs whose modal has been opened this session (drives the "unread" marker).
 const READ_SIGNS = new Set<string>();
+// How near the panda (its centre x) must be to a readable sign, and to an
+// exit signpost's board, for READ / ENTER to act on it.
+const SIGN_REACH = 64, EXIT_REACH = 24;
+// Bare ground between an exit post's zone and a sign's, where neither acts
+// (the panda lands there coming back through that exit).
+const ZONE_GAP = 4 * S;
 // One-time things that should not repeat when walking back into a room.
 const SESSION = { nudged: false, touchHudFaded: false, moreHinted: false };
 
@@ -181,6 +189,22 @@ export function PlatformerGame() {
   // direct touch and a back button), and the Coconut Toss panel, if any.
   const [sceneKind,  setSceneKind]  = useState<string>("room");
   const [tossPanel,  setTossPanel]  = useState<PegglePanel | null>(null);
+  // Sound on/off (sfx.ts keeps the truth and persists it).
+  const [muted,      setMutedState] = useState(false);
+
+  // Sound: listen for the first gesture, show the saved mute state, and let
+  // M toggle it (not while a modifier is held, so browser shortcuts still work).
+  useEffect(() => {
+    initSfx();
+    setMutedState(isMuted());
+    const off = onMuteChange(setMutedState);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "m" || e.key === "M") toggleMuted();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { off(); window.removeEventListener("keydown", onKey); };
+  }, []);
 
   // Detect touch / small-screen devices so we can show on-screen controls.
   // The Phaser game is keyboard-only otherwise — unplayable on a phone.
@@ -236,6 +260,7 @@ export function PlatformerGame() {
     const onEsc = () => {
       if (modalRef.current !== null) { setModal(null); return; }
       if (escMenuRef.current)        { setShowEscMenu(false); return; }
+      sfx("sign");
       setShowEscMenu(true);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -251,8 +276,10 @@ export function PlatformerGame() {
 
   // Open modal event from Phaser
   useEffect(() => {
-    const onOpen = (e: Event) =>
+    const onOpen = (e: Event) => {
+      sfx("sign");
       setModal((e as CustomEvent<{ modalId: string }>).detail.modalId);
+    };
     window.addEventListener("open-modal", onOpen);
     return () => window.removeEventListener("open-modal", onOpen);
   }, []);
@@ -261,6 +288,7 @@ export function PlatformerGame() {
   useEffect(() => {
     const onSocial = (e: Event) => {
       const { url } = (e as CustomEvent<{ url: string }>).detail;
+      sfx("tick");
       window.open(url, "_blank", "noopener,noreferrer");
     };
     window.addEventListener("open-social", onSocial);
@@ -285,11 +313,12 @@ export function PlatformerGame() {
       // `top` is a plank's walking surface, px above the grass line. A jump
       // clears ~90px (JUMP_VY 600, gravity 2000), so each step up is <= 76.
       type X = [number, number];
-      // `tree` planks move with the hero tree when it is sunk (see create());
+      // `tree` planks move with the hero tree when it is sunk (see create()),
+      // and so do `sinks` planks (which stand on their own, without tucks);
       // `support` draws what holds a plank up: a wooden post down to the grass,
       // or a branch stub reaching back to the trunk on the left or right.
       type PlatformDef = {
-        x: X; top: number; w: number; bare?: boolean; tree?: boolean;
+        x: X; top: number; w: number; bare?: boolean; tree?: boolean; sinks?: boolean;
         support?: "post" | "stub-l" | "stub-r" | "brace-l" | "brace-r";
       };
       type SignDef   = { x: X; modalId: string };
@@ -315,8 +344,13 @@ export function PlatformerGame() {
           name: "grove",
           spawn: { x: [0.5, -10], top: 286 },
           platforms: [
-            // A low hop in the bamboo by the prayer flags, on a stake
-            { x: [0, 72],      top: 66,  w: 84, support: "post" },
+            // The first step of the climb, on a stake under the low left
+            // branch: up to it from the grass, then on up to the branch (82).
+            // It sinks with the tree, so the panda's head keeps clear of the
+            // branch on short screens. It stood in the bamboo at [0, 72] until
+            // the Coconut Toss post took the left edge; here it leaves room
+            // for the mushrooms between it and About Me.
+            { x: [0.5, -30],   top: 66,  w: 76, support: "post", sinks: true },
             // Up the tree, zigzagging round the trunk (each step <= 72):
             // the root mound, the low left branch, the right dome, the fork
             // (spawn), the middle tier and the perch in the top dome.
@@ -332,7 +366,10 @@ export function PlatformerGame() {
             { x: [0.5, 290],  modalId: "projects" },
           ],
           socials: SOCIALS,
-          exits: [{ to: "lakeshore", side: "right", label: "Lakeshore" }],
+          exits: [
+            { to: COCONUT_TOSS_KEY, side: "left", label: "Coconut Toss" },
+            { to: "lakeshore", side: "right", label: "Lakeshore" },
+          ],
         },
         { // 1 lakeshore — a pavilion by the water
           name: "lakeshore",
@@ -349,15 +386,11 @@ export function PlatformerGame() {
           ],
           signs: [
             { x: [0.5, -380], modalId: "about"   },
-            // Left of where it stood before the Coconut Toss post took the
-            // right edge, so the two boards never touch on a 1280px world.
-            { x: [0.5, 320],  modalId: "reading" },
+            { x: [0.5, 400],  modalId: "reading" },
           ],
           socials: SOCIALS,
-          exits: [
-            { to: "grove", side: "left", label: "Grove" },
-            { to: COCONUT_TOSS_KEY, side: "right", label: "Coconut Toss" },
-          ],
+          // The right edge is a plain wall: the world ends at the boat.
+          exits: [{ to: "grove", side: "left", label: "Grove" }],
         },
       ];
       const atX = (x: X, width: number) => Math.round(x[0] * width + x[1]);
@@ -393,6 +426,10 @@ export function PlatformerGame() {
         // World rects [x0, y0, x1, y1] of each sign's label plus the badge /
         // keycap slot above it, which the speech bubble keeps clear of.
         private signRects: Array<[number, number, number, number]> = [];
+        // Visible [left, right] of each readable sign's board (as signDefs).
+        private signBoards: Array<[number, number]> = [];
+        // Dev only: where a few moved props landed ({ key: [left, right] }).
+        private layoutProps: Record<string, [number, number]> = {};
         // World rects of the planks' boards (bubbles prefer to leave them clear).
         private plankRects: Array<[number, number, number, number]> = [];
         // World rects of the label text on each sign board (as signDefs).
@@ -418,6 +455,8 @@ export function PlatformerGame() {
         private exitPosts: Array<{
           side: "left" | "right"; to: string;
           x: number; l: number; r: number;
+          /** World rect of the label on its board. */
+          label: [number, number, number, number];
           chevron: Phaser.GameObjects.Image; hint: Phaser.GameObjects.Image; shown: boolean;
         }> = [];
         // Native px the hero tree is sunk into the grass (tall views).
@@ -454,6 +493,9 @@ export function PlatformerGame() {
         // Top of the hero tree's crown per world column (birds climb over it).
         private crownTops: { x: number; tops: number[] } | null = null;
         private wasOnGround = false;
+        // When the panda left the ground (-1: on it) and the highest its feet got since.
+        private airSince = -1;
+        private airTop = 0;
         private landUntil = 0;
         private textSeq = 0;
         // Ambient
@@ -520,6 +562,7 @@ export function PlatformerGame() {
           this.signHintShown  = [];
           this.unreadMarks    = [];
           this.signRects      = [];
+          this.signBoards     = [];
           this.plankRects     = [];
           this.signLabelRects = [];
           this.touchTop       = Infinity;
@@ -544,6 +587,8 @@ export function PlatformerGame() {
           this.petalSpawns    = [];
           this.wasOnGround    = false;
           this.landUntil      = 0;
+          this.airSince       = -1;
+          this.airTop         = 0;
           this.landscape      = false;
           this.worldH         = 0;
           this.restScroll     = 0;
@@ -852,6 +897,24 @@ export function PlatformerGame() {
           return pad;
         }
 
+        /**
+         * First and last-plus-one opaque columns of a texture, in its own
+         * pixels. Not cached: the arrow sign's texture is redrawn per room
+         * under the same key.
+         */
+        private opaqueSpan(key: string): [number, number] {
+          const src = this.textures.get(key).getSourceImage() as HTMLCanvasElement | HTMLImageElement;
+          const cv = document.createElement("canvas");
+          cv.width = src.width; cv.height = src.height;
+          const ctx = cv.getContext("2d", { willReadFrequently: true })!;
+          ctx.drawImage(src, 0, 0);
+          const d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+          let l = cv.width, r = 0;
+          for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++)
+            if (d[(y * cv.width + x) * 4 + 3] > 0) { if (x < l) l = x; if (x > r) r = x; }
+          return [l, r + 1];
+        }
+
         // Signpost pointing to the other room: the blank arrow board, grown (see
         // ARROW_SPECS) to carry a two-line label. Returns the texture (at text
         // resolution), its size, post column, transparent rows under it and the
@@ -1078,15 +1141,16 @@ export function PlatformerGame() {
               this.treeSink = Math.max(0, Math.min(16, Math.ceil((need - crownTop) / S)));
             }
             tree = onGround("hero-tree", c, D_TREE, 4 + this.treeSink);
-            // Bamboo grove with prayer flags strung between two clumps (left
-            // edge), and one clump behind the exit post (right edge).
+            // Bamboo grove with prayer flags strung between two clumps behind
+            // the Coconut Toss post (left edge), and one clump behind the
+            // Lakeshore post (right edge).
             const flagsX = Math.round(Math.max(48, width * 0.035)) + 101;
             bamboo(flagsX - 101, "a", false);
             bamboo(flagsX + 105, "b", true);
             this.add.image(flagsX, groundY - 236, "prayer-flags")
               .setOrigin(0.5, 0).setScale(S).setDepth(D_BGPROP + 0.1);
             bamboo(width - 44, "a", true);
-            // Stone lantern between the Projects sign and the exit post, where
+            // Stone lantern between the Projects sign and the Lakeshore post, where
             // there is room for it (not in a 1280-wide world).
             {
               const lx = Math.min(c + 430, width - 250);
@@ -1101,7 +1165,6 @@ export function PlatformerGame() {
               ["tall-grass", c + 236,      true],
               ["flowers-a",  c + 400,      true],
             );
-            onGround("mushrooms", c - 470, D_BGPROP + 0.2, 2, true);
             ffSpots = [
               [flagsX, groundY - 120], [c - 60, groundY - 60],
               [c + 150, groundY - 300], [c + 420, groundY - 140],
@@ -1166,16 +1229,17 @@ export function PlatformerGame() {
           // Desktop: always shown. Touch: until the first move of the session.
           if (!touchLike || !SESSION.touchHudFaded) {
             if (touchLike) {
-              // Kept clear of the pause button (top-right, ~56px); fades after
-              // the first move.
-              const [hx, hy] = this.hudPos((screenW - 56) / 2, 12);
-              this.hud = this.pixelText(hx, hy, "< > move · JUMP · READ signs",
-                { origin: [0.5, 0], key: "hud-touch", plate: { padX: 4 } });
+              // Kept clear of the sound and pause keys (top-right, ~112px);
+              // fades after the first move. Narrow phones drop "signs" to fit.
+              const short = screenW <= 560;
+              const [hx, hy] = this.hudPos((screenW - 112) / 2, 12);
+              this.hud = this.pixelText(hx, hy, short ? "< > move · JUMP · READ" : "< > move · JUMP · READ signs",
+                { origin: [0.5, 0], key: short ? "hud-touch-short" : "hud-touch", plate: { padX: 4 } });
               this.hudFadesOnMove = true;
             } else {
               const [hx, hy] = this.hudPos(screenW / 2, 10);
               this.hud = this.pixelText(hx, hy,
-                "WASD / Arrows move · SHIFT sprint · ENTER read signs · ESC pause",
+                "WASD / Arrows move · SHIFT sprint · ENTER read signs · ESC pause · M sound",
                 { origin: [0.5, 0], key: "hud-desktop", plate: { padX: 5 } });
             }
             // Drawn at 1x under the camera zoom, like at 1440 (and shorter, so
@@ -1196,7 +1260,7 @@ export function PlatformerGame() {
           const PLAT_H = 28; // physics body height (unchanged feel)
           for (const def of [...theme.platforms, ...tierPlanks]) {
             const px = atX(def.x, width);
-            const surface = groundY - (def.tree ? def.top - this.treeSink * S : def.top);
+            const surface = groundY - (def.tree || def.sinks ? def.top - this.treeSink * S : def.top);
             const py = surface + PLAT_H / 2;
             // Invisible physics body
             const body = this.add.rectangle(px, py, def.w, PLAT_H, 0x000000, 0);
@@ -1254,21 +1318,60 @@ export function PlatformerGame() {
             }
           }
 
+          // ── Exit signposts: where they stand (drawn after the signs, below) ────
+          // Visible board 28 art px in from the world edge, so the whole
+          // arrowhead shows on a phone (the camera stops at the world edge).
+          const exitGeo = theme.exits.map(ex => {
+            const a = this.arrowSignTexture(ex.label, ex.side);
+            const [v0, v1] = this.opaqueSpan(a.key);
+            const visL: [number, number] = [v0 / TR, v1 / TR];
+            const INSET = 28 * S;
+            const left = ex.side === "right" ? width - INSET - visL[1] * S : INSET - visL[0] * S;
+            return { ex, a, visL, left, l: left + visL[0] * S, r: left + visL[1] * S };
+          });
+          // A readable sign keeps clear of an exit post: at least SIGN_GAP of
+          // bare ground between the boards, and the sign's READ zone
+          // (|x - sign| < SIGN_REACH) ending ZONE_GAP short of the post's zone
+          // (the board ± EXIT_REACH), so READ under one board never opens the
+          // other. On a 1280-wide world (phones, 1280 and 1920 screens) this
+          // moves About Me right of its usual c-360.
+          const SIGN_GAP = 16 * S;
+          const clearOfPosts = (sx: number, spec: SignSpec, texKey: string) => {
+            const [v0, v1] = this.opaqueSpan(texKey);
+            let x = sx;
+            for (const g of exitGeo) {
+              if (g.ex.side === "left") {
+                const visLeft = x - spec.post * S + v0 * S;
+                x = Math.max(x, g.r + EXIT_REACH + ZONE_GAP + SIGN_REACH, x + (g.r + SIGN_GAP - visLeft));
+              } else {
+                const visRight = x - spec.post * S + v1 * S;
+                x = Math.min(x, g.l - EXIT_REACH - ZONE_GAP - SIGN_REACH, x - (visRight - (g.l - SIGN_GAP)));
+              }
+            }
+            return Math.round(x / S) * S;
+          };
+
           // ── Signs (modal triggers) ────────────────────────────────────────────
           this.signDefs  = [];
           this.signHints = [];
           this.unreadMarks = [];
           this.signRects = [];
+          this.signBoards = [];
+          this.layoutProps = {};
           const keycap = this.keycapTexture(touchLike ? "READ" : "ENTER");
           const unread = this.unreadTexture();
           for (const sd of theme.signs) {
-            const sx = Math.round(atX(sd.x, width) / S) * S;
             const name = SIGN_NAMES[sd.modalId] ?? "";
-            this.signDefs.push({ x: sx, modalId: sd.modalId, name });
             const spec = SIGN_SPECS[sd.modalId];
             const texKey = `${spec.key}-wide`;
             if (!this.textures.exists(texKey))
               this.canvasTexture(texKey, widenSign(this.textures.get(spec.key).getSourceImage() as HTMLImageElement, spec));
+            const sx = clearOfPosts(Math.round(atX(sd.x, width) / S) * S, spec, texKey);
+            this.signDefs.push({ x: sx, modalId: sd.modalId, name });
+            {
+              const [v0, v1] = this.opaqueSpan(texKey);
+              this.signBoards.push([sx - spec.post * S + v0 * S, sx - spec.post * S + v1 * S]);
+            }
             const bottom = groundY + (spec.pad + 2) * S;
             const top = bottom - 80 * S;
             const left = sx - spec.post * S;
@@ -1310,23 +1413,7 @@ export function PlatformerGame() {
           // The board names the other room and points at the edge. A bobbing
           // chevron above it (never the "!" of a readable sign) shows the way;
           // standing at the post shows the keycap, and pressing it walks there.
-          for (const ex of theme.exits) {
-            const a = this.arrowSignTexture(ex.label, ex.side);
-            const visL = (() => {
-              const src = this.textures.get(a.key).getSourceImage() as HTMLCanvasElement;
-              const ctx = src.getContext("2d", { willReadFrequently: true })!;
-              const d = ctx.getImageData(0, 0, src.width, src.height).data;
-              let l = src.width, r = 0;
-              for (let y = 0; y < src.height; y++) for (let x = 0; x < src.width; x++)
-                if (d[(y * src.width + x) * 4 + 3] > 0) { if (x < l) l = x; if (x > r) r = x; }
-              return [l / TR, (r + 1) / TR];
-            })();
-            // Visible board 28 art px in from the world edge, so the whole
-            // arrowhead shows on a phone (the camera stops at the world edge).
-            const INSET = 28 * S;
-            const left = ex.side === "right"
-              ? width - INSET - visL[1] * S
-              : INSET - visL[0] * S;
+          for (const { ex, a, visL, left } of exitGeo) {
             const top = groundY + (a.pad + 2) * S - a.h * S;
             this.add.image(left, top, a.key).setOrigin(0, 0).setScale(S / TR).setDepth(D_SIGN);
             this.signRects.push([left + a.label[0] * S - 3 * S, top + a.label[1] * S - 38 * S,
@@ -1343,7 +1430,26 @@ export function PlatformerGame() {
             this.exitPosts.push({
               side: ex.side, to: ex.to,
               x: mx, l: left + visL[0] * S, r: left + visL[1] * S, chevron: chev, hint, shown: false,
+              label: [left + a.label[0] * S, top + a.label[1] * S, left + a.label[2] * S, top + a.label[3] * S],
             });
+          }
+
+          // Grove mushrooms. Between the Coconut Toss post and About Me where
+          // there is room (very wide worlds); otherwise just right of the About
+          // Me board, under the end of the first plank of the climb, so they
+          // show on every screen.
+          if (!lake) {
+            const post = this.exitPosts.find(p => p.side === "left");
+            const ai = this.signDefs.findIndex(d => d.modalId === "landing");
+            const half = 29 * S;
+            let mx = c - 470;
+            if (ai >= 0) {
+              const [al, ar] = this.signBoards[ai];
+              const roomL = post ? post.r : 0;
+              mx = al - roomL >= 2 * half + 12 * S ? Math.round((roomL + al) / 2) : ar + half + 2 * S;
+            }
+            const m = onGround("mushrooms", Math.round(mx / S) * S, D_BGPROP + 0.2, 2, true);
+            this.layoutProps.mushrooms = [Math.round(m.x - half), Math.round(m.x + half)];
           }
 
           const onModal = (e: Event) => {
@@ -1377,7 +1483,7 @@ export function PlatformerGame() {
               const badgeImg = this.add.image(left + 12 * S, frameTop + 12 * S, SOCIAL_BADGE[soc.label])
                 .setOrigin(0, 0).setScale(S).setDepth(D_SOCIAL + 0.1);
               badgeImg.setInteractive({ useHandCursor: true });
-              badgeImg.on("pointerdown", () => window.open(soc.url, "_blank"));
+              badgeImg.on("pointerdown", () => { sfx("tick"); window.open(soc.url, "_blank"); });
               // "click me!" ("tap me!" on touch) directly under the GitHub frame, on the stone
               if (soc.label === "GitHub")
                 this.pixelText(sx, frameTop + LABEL_TOP, touchLike ? "tap me!" : "click me!", { origin: [0.5, 0], key: "click-me" })
@@ -1388,7 +1494,8 @@ export function PlatformerGame() {
           // ── Off-screen cues for signs, social tiles and the other room ────────
           // Each sits on a small dark plate so the dirt/cobbles don't show
           // through the letters. On a wide screen everything is in view but
-          // the other room, so only its cue ("Lakeshore >") shows there.
+          // the other rooms, so only their cues ("< Coconut Toss", "Lakeshore >")
+          // show there.
           {
             const CUE_PLATE: Plate = { padX: 2, padY: 0, alpha: 0.72 };
             const cueTex = (key: string, s: string) => {
@@ -1457,6 +1564,14 @@ export function PlatformerGame() {
             };
             w.__spawnBird = (k) => this.spawnBirds(k);
             w.__room = theme.name;
+            // Dev only: the left end's layout, for the screenshot script.
+            (w as unknown as { __layout?: () => unknown }).__layout = () => ({
+              worldW: this.worldW, zoom: this.zoom,
+              posts: this.exitPosts.map(p => ({ side: p.side, l: Math.round(p.l), r: Math.round(p.r) })),
+              signs: this.signDefs.map((d, i) => ({ id: d.modalId, x: d.x, l: this.signBoards[i][0], r: this.signBoards[i][1] })),
+              planks: this.plankRects.map(r => [Math.round(r[0]), Math.round(r[2])]),
+              props: this.layoutProps,
+            });
             // Dev only: put the panda's feet at (x, `top` px above the grass) and/or read where it is.
             w.__panda = (x, top) => {
               const b = this.player.body as Phaser.Physics.Arcade.Body;
@@ -1527,8 +1642,10 @@ export function PlatformerGame() {
           const postR = this.exitPosts.find(p => p.side === "right");
           let startX = this.resumeX !== null ? Math.max(40, Math.min(width - 40, this.resumeX))
             : spawn ? atX(spawn.x, width)
-            : this.entryFromLeft ? (postL ? postL.r + 40 : 60)
-            : (postR ? postR.l - 40 : width - 60);
+            // Coming back through an exit: on the bare ground just past the
+            // post's zone, short of any sign's (see clearOfPosts).
+            : this.entryFromLeft ? (postL ? postL.r + EXIT_REACH + ZONE_GAP / 2 : 60)
+            : (postR ? postR.l - EXIT_REACH - ZONE_GAP / 2 : width - 60);
           // Landscape first visit: nudge the spawn (the camera centres on it)
           // so both sign labels open fully in view where they fit (740 wide
           // clipped "Projects").
@@ -1660,7 +1777,8 @@ export function PlatformerGame() {
             const read = THEMES[0].signs.filter(sd => READ_SIGNS.has(sd.modalId)).length;
             const since = time - this.roomStart;
             if (read === THEMES[0].signs.length || (read > 0 && since >= 20000) || since >= 30000) {
-              if (this.showBubble("There's more past the bamboo >", true, false)) {
+              // Both ways now: Coconut Toss to the left, the lakeshore to the right.
+              if (this.showBubble("< There's more past the bamboo >", true, false)) {
                 SESSION.moreHinted = true;
                 this.hintUntil = time + 4500;
               }
@@ -1676,7 +1794,17 @@ export function PlatformerGame() {
           else if (right) { body.setVelocityX(speed);  this.player.setFlipX(false); }
           else            { body.setVelocityX(0); }
 
-          if (jumpPressed && onGround) body.setVelocityY(this.JUMP_VY);
+          if (jumpPressed && onGround) { body.setVelocityY(this.JUMP_VY); sfx("jump"); }
+
+          // Landing sound: only after a real fall (airborne a moment and
+          // dropped a fair way), never for a frame's flicker off the ground.
+          if (!onGround) {
+            if (this.airSince < 0) { this.airSince = time; this.airTop = body.bottom; }
+            this.airTop = Math.min(this.airTop, body.bottom);
+          } else if (this.airSince >= 0) {
+            if (time - this.airSince >= 150 && body.bottom - this.airTop >= 28) sfx("land");
+            this.airSince = -1;
+          }
 
           // Landing: short squash when touching down without moving
           if (onGround && !this.wasOnGround && !(left || right)) {
@@ -1791,7 +1919,7 @@ export function PlatformerGame() {
           // ── Sign proximity (modal triggers) ────────────────────────────────────
           let nearSignIdx = -1;
           for (let i = 0; i < this.signDefs.length; i++) {
-            if (Math.abs(this.player.x - this.signDefs[i].x) < 64) {
+            if (Math.abs(this.player.x - this.signDefs[i].x) < SIGN_REACH) {
               nearSignIdx = i;
               break;
             }
@@ -1817,7 +1945,7 @@ export function PlatformerGame() {
 
           // ── Exit signpost: keycap when standing at it; the key walks on ────────
           for (const ep of this.exitPosts) {
-            const at = nearSignIdx < 0 && nearGround && !uiOpen && this.player.x > ep.l - 24 && this.player.x < ep.r + 24;
+            const at = nearSignIdx < 0 && nearGround && !uiOpen && this.player.x > ep.l - EXIT_REACH && this.player.x < ep.r + EXIT_REACH;
             if (at !== ep.shown) {
               ep.shown = at;
               ep.chevron.setVisible(!at);
@@ -1862,41 +1990,68 @@ export function PlatformerGame() {
             cues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null },
             xs: number[], keyOf: (i: number) => string, worldY: number,
             rects?: Array<readonly [number, number, number, number] | undefined>,
+            labels?: string[],
           ) => {
             if (!cues.left || !cues.right) return;
             let li = -1, ri = -1;
+            // A hidden exit that is not the nearest item rides along on the
+            // same plate ("< About Me · Coconut Toss"), so a phone shows the
+            // way to the other rooms from the start.
+            let lRoom = -1, rRoom = -1;
             for (let i = 0; i < xs.length; i++) {
               const r = rects?.[i];
               const side = r ? hiddenSide(r)
                 : xs[i] + 24 < view.x ? "l" : xs[i] - 24 > view.right ? "r" : null;
-              if (side === "l") li = i;                         // nearest to the left
-              else if (side === "r" && ri < 0) ri = i;          // nearest to the right
+              const room = keyOf(i).startsWith("room-");
+              if (side === "l") { li = i; if (room && lRoom < 0) lRoom = i; }   // nearest to the left
+              else if (side === "r") { if (ri < 0) ri = i; if (room) rRoom = i; } // nearest to the right
             }
             // Screen px (no vertical scroll), or a fixed lane under the HUD on
             // a landscape phone, where the soil row is behind the buttons.
             const y = this.landscape ? this.LS_CUE_Y : worldY * this.zoom;
-            const place = (img: Phaser.GameObjects.Image, idx: number, side: "l" | "r") => {
+            const place = (img: Phaser.GameObjects.Image, idx: number, side: "l" | "r", pair = true) => {
               const on = idx >= 0 && !uiOpen;
               img.setVisible(on);
               if (!on) return;
-              const key = `edge-${side}-${keyOf(idx)}`;
+              let key = `edge-${side}-${keyOf(idx)}`;
+              const extra = side === "l" ? lRoom : rRoom;
+              if (pair && labels && this.cueTex && extra >= 0 && extra !== idx) {
+                const names = side === "l" ? [labels[idx], labels[extra]] : [labels[extra], labels[idx]];
+                const s = names.join(" · ");
+                key = `edge-${side}-pair-${s}`;
+                this.cueTex(key, side === "l" ? `< ${s}` : `${s} >`);
+              }
               if (img.texture.key !== key) img.setTexture(key);
               const [hx, hy] = this.hudPos(side === "l" ? 4 : this.scale.width - 4, y);
               img.setPosition(Math.round(hx), Math.round(hy));
             };
             place(cues.left, li, "l");
             place(cues.right, ri, "r");
+            // Paired cues that would run into each other (narrow phones) fall
+            // back to one name each, and a side with a hidden exit takes turns
+            // naming the nearest sign and the other room, every 2.5 s.
+            const clash = () => cues.left!.visible && cues.right!.visible &&
+              cues.left!.getBounds().right + 6 > cues.right!.getBounds().left;
+            const turn = Math.floor(this.time.now / 2500) % 2 === 1;
+            if (clash()) place(cues.right, turn && rRoom >= 0 ? rRoom : ri, "r", false);
+            if (clash()) place(cues.left, turn && lRoom >= 0 ? lRoom : li, "l", false);
           };
           // Signs: on the dark soil just under the grass line.
           // Each other room counts as one more item just past its exit edge.
           {
-            const items: Array<{ x: number; key: string; rect?: readonly [number, number, number, number] }> =
-              this.signDefs.map((d, i) => ({ x: d.x, key: d.modalId, rect: this.signLabelRects[i] }));
+            const items: Array<{ x: number; key: string; label: string; rect?: readonly [number, number, number, number] }> =
+              this.signDefs.map((d, i) => ({ x: d.x, key: d.modalId, label: d.name, rect: this.signLabelRects[i] }));
             for (const ex of THEMES[this.roomIndex].exits) {
-              if (ex.side === "right") items.push({ x: width + 80, key: `room-${ex.label}` });
-              else items.unshift({ x: -80, key: `room-${ex.label}` });
+              // On a landscape phone the cue lane runs under the HUD, across
+              // the prayer flags: there the exit is cued only while its own
+              // signpost's label is out of view (the post names it otherwise).
+              const post = this.landscape ? this.exitPosts.find(p => p.side === ex.side) : undefined;
+              const it = { key: `room-${ex.label}`, label: ex.label, rect: post?.label };
+              if (ex.side === "right") items.push({ x: width + 80, ...it });
+              else items.unshift({ x: -80, ...it });
             }
-            updateCues(this.edgeCues, items.map(d => d.x), i => items[i].key, this.cueLaneY, items.map(d => d.rect));
+            updateCues(this.edgeCues, items.map(d => d.x), i => items[i].key, this.cueLaneY, items.map(d => d.rect),
+              items.map(d => d.label));
           }
           // Social tiles: every tile whose centre is out of view is named, in
           // world order ("< LinkedIn · GitHub"), at the screen edge on a second
@@ -2229,6 +2384,7 @@ export function PlatformerGame() {
 
         private startTransition(nextKey: string, playerEnteredFromLeft: boolean) {
           this.transitioning = true;
+          sfx("whoosh");
           this.cameras.main.fadeOut(180, 0, 0, 0);
           this.cameras.main.once(
             Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE,
@@ -2241,12 +2397,19 @@ export function PlatformerGame() {
       const roomScenes = ROOMS.map((r, i) => new RoomScene({ key: r.key }, i));
       const TossScene = makePeggleScene(Phaser, {
         font: PIXEL_FONT,
-        backKey: "lakeshore",
+        // Coconut Toss lies past the grove's left edge: coming back, the panda
+        // walks in from that edge, by the signpost, facing right.
+        backKey: "grove",
+        backFromLeft: true,
         isUiOpen: () => uiOpenRef.current,
+        isPaused: () => modalRef.current !== null || escMenuRef.current,
       });
 
       const game = new Phaser.Game({
         type: Phaser.AUTO,
+        // Sound is synthesized in sfx.ts; Phaser's own audio would open a
+        // second AudioContext on load, before any gesture.
+        audio: { noAudio: true },
         parent: containerRef.current,
         backgroundColor: "#1c2a26",
         pixelArt: true,
@@ -2301,13 +2464,16 @@ export function PlatformerGame() {
       {loading && !loadError && <GameLoader />}
       {loadError && <GameLoader error />}
       {modal && <Modal modalId={modal} onClose={() => setModal(null)} isTouch={isTouch} />}
-      {showEscMenu && <EscMenu onClose={() => setShowEscMenu(false)} />}
+      {showEscMenu && <EscMenu onClose={() => setShowEscMenu(false)} muted={muted} onToggleMute={() => toggleMuted()} />}
       {isTouch && !loading && !loadError && !modal && !showEscMenu && (
         <TouchControls
           touchRef={touchRef}
           onPause={() => window.dispatchEvent(new CustomEvent("game-esc"))}
           roomControls={sceneKind === "room"}
         />
+      )}
+      {!loading && !loadError && !modal && !showEscMenu && (
+        <MuteButton muted={muted} onToggle={() => toggleMuted()} touch={isTouch} room={sceneKind === "room"} />
       )}
       {sceneKind === COCONUT_TOSS_KEY && !loading && (
         <TossBackButton onClick={() => window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "back" } }))} />
