@@ -89,8 +89,11 @@ export function BoringClient() {
     const rail = document.querySelector('.rail') as HTMLElement | null
     const hero = document.querySelector('.hero') as HTMLElement | null
     if (rail && hero) {
+      /* The rail stays light over the hero and the pale About band, and turns
+         dark once the forest-green Projects band reaches it. */
+      const about = document.getElementById('about')
       const onScroll = () =>
-        rail.classList.toggle('scrolled', hero.getBoundingClientRect().bottom < 80)
+        rail.classList.toggle('scrolled', (about ?? hero).getBoundingClientRect().bottom < 80)
       window.addEventListener('scroll', onScroll, { passive: true })
       onScroll()
       return () => window.removeEventListener('scroll', onScroll)
@@ -99,6 +102,8 @@ export function BoringClient() {
 
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    /* No parallax on touch screens: it costs frames and adds nothing there */
+    if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) return
     const hero = document.querySelector('.hero') as HTMLElement | null
     const layers = document.querySelectorAll<HTMLElement>('.atmos [data-parallax]')
     if (!layers.length || !hero) return
@@ -128,6 +133,37 @@ export function BoringClient() {
     }
   }, [])
 
+  /* Phone menu: close after picking a link, on an outside tap, or on Escape */
+  useEffect(() => {
+    const menu = document.querySelector<HTMLDetailsElement>('.rail-menu')
+    if (!menu) return
+    const onClick = (e: MouseEvent) => {
+      if (!menu.open) return
+      const t = e.target as HTMLElement
+      if (!menu.contains(t) || t.closest('.rail-menu-panel a')) menu.open = false
+    }
+    /* Close when keyboard focus moves out of the menu, so the panel never covers it.
+       A null relatedTarget (a click on something unfocusable) is left to onClick. */
+    const onFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget as Node | null
+      if (menu.open && next && !menu.contains(next)) menu.open = false
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && menu.open) {
+        menu.open = false
+        menu.querySelector('summary')?.focus()
+      }
+    }
+    document.addEventListener('click', onClick)
+    document.addEventListener('keydown', onKey)
+    menu.addEventListener('focusout', onFocusOut)
+    return () => {
+      document.removeEventListener('click', onClick)
+      document.removeEventListener('keydown', onKey)
+      menu.removeEventListener('focusout', onFocusOut)
+    }
+  }, [])
+
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href^="#"]')
@@ -140,8 +176,12 @@ export function BoringClient() {
       const railEl = document.querySelector('.rail') as HTMLElement | null
       const railH = railEl?.offsetHeight || 0
       const y = target.getBoundingClientRect().top + window.scrollY - railH - 12
-      window.scrollTo({ top: y, behavior: 'smooth' })
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      window.scrollTo({ top: y, behavior: reduce ? 'auto' : 'smooth' })
       history.replaceState(null, '', '#' + id)
+      /* Move keyboard focus with the jump, so the next Tab continues from there */
+      if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1')
+      target.focus({ preventScroll: true })
     }
     document.addEventListener('click', handleClick)
     return () => document.removeEventListener('click', handleClick)
@@ -182,192 +222,6 @@ export function JokeCard() {
       <span className="setup">{setup}</span>
       <span className="punchline">{punchline}</span>
       <span className="joke-meta">tap for another</span>
-    </div>
-  )
-}
-
-/* ── Mini booking calendar ── */
-const DOWS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
-const FULL_DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-const BOOKING_URL = 'https://cal.com/rogerflores/15min?date={date}'
-
-type LoadState = 'idle' | 'loading' | 'done' | 'error'
-
-function isoDate(year: number, month: number, day: number): string {
-  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-}
-
-function dayState(
-  viewDate: Date,
-  d: number,
-  daySlots: Record<string, string[]>,
-  loadState: LoadState,
-): string | null {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const dt = new Date(viewDate.getFullYear(), viewDate.getMonth(), d)
-  if (dt < today) return 'past'
-  if (dt.getTime() === today.getTime()) return 'today'
-  const dow = dt.getDay()
-  if (dow === 0 || dow === 6) return null
-  if (loadState !== 'done') return 'loading'
-  const key = isoDate(viewDate.getFullYear(), viewDate.getMonth(), d)
-  return key in daySlots ? 'avail' : 'full'
-}
-
-function formatSlot(slot: string): string {
-  const [h, m] = slot.split(':')
-  return `${parseInt(h)}:${m}`
-}
-
-function formatSlotDate(dateStr: string): string {
-  return new Date(dateStr + 'T12:00:00Z').toLocaleDateString('en-US', {
-    timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric',
-  })
-}
-
-export function CalendarWidget() {
-  const [mounted, setMounted] = useState(false)
-  const [viewDate, setViewDate] = useState<Date>(() => {
-    const d = new Date(); d.setDate(1); return d
-  })
-  const [tz, setTz] = useState('your local tz')
-  const [daySlots, setDaySlots] = useState<Record<string, string[]>>({})
-  const [loadState, setLoadState] = useState<LoadState>('idle')
-  const [hoveredDate, setHoveredDate] = useState<string | null>(null)
-  const [panelOpen, setPanelOpen] = useState(false)
-  const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-
-  useEffect(() => {
-    setMounted(true)
-    try { setTz(Intl.DateTimeFormat().resolvedOptions().timeZone) } catch {}
-  }, [])
-
-  useEffect(() => {
-    if (!mounted) return
-    const y = viewDate.getFullYear()
-    const m = viewDate.getMonth()
-    setLoadState('loading')
-    fetch(`/api/availability?year=${y}&month=${m}`)
-      .then(r => r.json())
-      .then(data => { setDaySlots(data.days ?? {}); setLoadState('done') })
-      .catch(() => setLoadState('error'))
-  }, [mounted, viewDate])
-
-  const showPanel = useCallback((dateKey: string) => {
-    clearTimeout(hideTimer.current)
-    setHoveredDate(dateKey)
-    setPanelOpen(true)
-  }, [])
-
-  const scheduleHide = useCallback(() => {
-    hideTimer.current = setTimeout(() => { setPanelOpen(false); setHoveredDate(null) }, 140)
-  }, [])
-
-  const cancelHide = useCallback(() => clearTimeout(hideTimer.current), [])
-
-  useEffect(() => () => clearTimeout(hideTimer.current), [])
-
-  const goMonth = useCallback((delta: number) => {
-    setViewDate(prev => {
-      const next = new Date(prev); next.setMonth(next.getMonth() + delta); return next
-    })
-  }, [])
-
-  const openBooking = useCallback((dateKey: string) => {
-    window.open(BOOKING_URL.replace('{date}', dateKey), '_blank', 'noopener')
-  }, [])
-
-  const y = viewDate.getFullYear()
-  const m = viewDate.getMonth()
-  const monthName = new Date(y, m, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' })
-  const firstDow = new Date(y, m, 1).getDay()
-  const daysInMonth = new Date(y, m + 1, 0).getDate()
-
-  const cells: React.ReactNode[] = []
-  DOWS.forEach((dow, i) => cells.push(<div key={`dow-${i}`} className="dow">{dow}</div>))
-  for (let i = 0; i < firstDow; i++) cells.push(<div key={`e-${i}`} className="day empty" />)
-  for (let d = 1; d <= daysInMonth; d++) {
-    const state = mounted ? dayState(viewDate, d, daySlots, loadState) : null
-    const cls = state ? `day ${state}` : 'day'
-    const dt = new Date(y, m, d)
-    const aria = `${FULL_DOWS[dt.getDay()]} ${monthName.split(' ')[0]} ${d}`
-    const dateKey = isoDate(y, m, d)
-    if (state === 'avail') {
-      cells.push(
-        <button
-          type="button"
-          key={d}
-          className={cls}
-          data-day={d}
-          aria-label={`Book ${aria}, 15 min available`}
-          onMouseEnter={() => showPanel(dateKey)}
-          onClick={() => openBooking(dateKey)}
-        >{d}</button>
-      )
-    } else {
-      cells.push(<div key={d} className={cls} aria-label={aria}>{d}</div>)
-    }
-  }
-
-  const slots = hoveredDate ? (daySlots[hoveredDate] ?? []) : []
-
-  return (
-    <div className="cal-outer" onMouseLeave={scheduleHide}>
-      {/* Slots panel — slides out from behind the calendar to the left */}
-      <div
-        className={`cal-slots-panel${panelOpen ? ' is-open' : ''}`}
-        onMouseEnter={cancelHide}
-        onMouseLeave={scheduleHide}
-        aria-hidden={!panelOpen}
-      >
-        {hoveredDate && (
-          <>
-            <div className="csp-date">{formatSlotDate(hoveredDate)}</div>
-            <div className="csp-grid">
-              {slots.map(slot => (
-                <button
-                  key={slot}
-                  type="button"
-                  className="csp-slot"
-                  onClick={() => openBooking(hoveredDate)}
-                  aria-label={`Book ${slot} PST`}
-                >
-                  {formatSlot(slot)}
-                </button>
-              ))}
-            </div>
-            <div className="csp-foot">PST · 15 min</div>
-          </>
-        )}
-      </div>
-
-      <div className="cal-mini" aria-label="Booking calendar">
-        <div className="cal-head">
-          <span className="month">{mounted ? monthName : '…'}</span>
-          <div className="nav">
-            <button className="prev" aria-label="Previous month" onClick={() => goMonth(-1)}>
-              <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
-                <path d="M6 1L3 4.5L6 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="square" />
-              </svg>
-            </button>
-            <button className="next" aria-label="Next month" onClick={() => goMonth(1)}>
-              <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
-                <path d="M3 1L6 4.5L3 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="square" />
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div className="cal-grid">{cells}</div>
-        <div className="cal-foot">
-          <div className="legend">
-            <span><span className="sw avail" />Open</span>
-            <span><span className="sw full" />Full</span>
-            <span><span className="sw tz" /><span>{tz}</span></span>
-          </div>
-          <span>15 min · ☎ or video</span>
-        </div>
-      </div>
     </div>
   )
 }

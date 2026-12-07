@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" font-family="Inter, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="hd" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#e27b3d"/><stop offset=".55" stop-color="#9a6a3a"/><stop offset="1" stop-color="#2d5a3b"/></linearGradient>
+  </defs>
+  <rect width="320" height="200" fill="#f8f1e3"/>
+  <rect width="320" height="30" fill="url(#hd)"/>
+  <g fill="none" stroke="#fff8ec" stroke-width="1.6"><circle cx="16.5" cy="14.5" r="5"/><path d="M20.2 18.2 L23.6 21.6" stroke-linecap="round"/></g>
+  <text x="29" y="19" font-family="Georgia, 'Times New Roman', serif" font-size="11.5" font-weight="700" fill="#fff8ec">Talent Search</text>
+  <g font-size="6.8" fill="#fff4e4">
+    <text x="148" y="18.5" opacity=".8">Today</text>
+    <text x="177" y="18.5" font-weight="700">Candidates</text>
+    <text x="226" y="18.5" opacity=".8">Jobs</text>
+    <text x="249" y="18.5" opacity=".8">Interviews</text>
+    <text x="290" y="18.5" opacity=".8">Clients</text>
+  </g>
+  <rect x="177" y="23.5" width="40" height="1.6" rx=".8" fill="#fff4e4"/>
+
+  <text x="14" y="51" font-size="11" font-weight="700" fill="#2b2a22">Candidates</text>
+  <text x="80" y="51" font-size="6.6" fill="#8a8170">128 people</text>
+  <rect x="172" y="40" width="134" height="16" rx="8" fill="#fffaf1" stroke="#e2d6bf"/>
+  <g fill="none" stroke="#a99c84" stroke-width="1"><circle cx="182" cy="47.6" r="2.8"/><path d="M184.2 49.8 L186 51.6" stroke-linecap="round"/></g>
+  <text x="190" y="50.4" font-size="6.4" fill="#a99c84">Search skills, titles, notes</text>
+
+  <g font-size="6.2">
+    <rect x="14" y="62" width="34" height="12" rx="6" fill="#2d5a3b"/><text x="21" y="70" fill="#f8f1e3">Python</text>
+    <rect x="52" y="62" width="36" height="12" rx="6" fill="#efe3cd"/><text x="59" y="70" fill="#5b5444">Remote</text>
+    <rect x="92" y="62" width="34" height="12" rx="6" fill="#efe3cd"/><text x="99" y="70" fill="#5b5444">Senior</text>
+    <rect x="130" y="62" width="70" height="12" rx="6" fill="#fbe1cf" stroke="#e8a37a" stroke-width=".7"/><text x="137" y="70" fill="#a4512a">Job: Backend Eng.</text>
+  </g>
+
+  <rect x="10" y="80" width="300" height="118" rx="6" fill="#fffaf1" stroke="#e8dcc6"/>
+  <g font-size="5.8" fill="#8a8170" letter-spacing=".4">
+    <text x="20" y="92">NAME</text><text x="120" y="92">ROLE</text><text x="196" y="92">STAGE</text><text x="252" y="92">MATCH</text>
+  </g>
+  <rect x="10" y="96" width="300" height=".8" fill="#eadfca"/>
+
+  <g font-size="7">
+    <g>
+      <circle cx="26" cy="108" r="6" fill="#e9a27a"/><text x="22.4" y="110.4" font-size="5.6" font-weight="700" fill="#fff">AR</text>
+      <text x="37" y="110.4" font-weight="600" fill="#2b2a22">Alex Rivera</text>
+      <text x="120" y="110.4" fill="#6f6656">Backend Engineer</text>
+      <rect x="196" y="102.5" width="40" height="11" rx="5.5" fill="#dcebd8"/><text x="202" y="110.2" font-size="6" fill="#2d5a3b">Interview</text>
+      <rect x="252" y="106.5" width="44" height="3" rx="1.5" fill="#efe3cd"/><rect x="252" y="106.5" width="38" height="3" rx="1.5" fill="#2d5a3b"/>
+    </g>
+    <rect x="10" y="119" width="300" height=".6" fill="#f1e8d6"/>
+    <g>
+      <circle cx="26" cy="130" r="6" fill="#6f9a6a"/><text x="23" y="132.4" font-size="5.6" font-weight="700" fill="#fff">JL</text>
+      <text x="37" y="132.4" font-weight="600" fill="#2b2a22">Jordan Lee</text>
+      <text x="120" y="132.4" fill="#6f6656">ML Engineer</text>
+      <rect x="196" y="124.5" width="34" height="11" rx="5.5" fill="#fbe1cf"/><text x="202" y="132.2" font-size="6" fill="#a4512a">Screen</text>
+      <rect x="252" y="128.5" width="44" height="3" rx="1.5" fill="#efe3cd"/><rect x="252" y="128.5" width="33" height="3" rx="1.5" fill="#2d5a3b"/>
+    </g>
+    <rect x="10" y="141" width="300" height=".6" fill="#f1e8d6"/>
+    <g>
+      <circle cx="26" cy="152" r="6" fill="#c98a5a"/><text x="22.6" y="154.4" font-size="5.6" font-weight="700" fill="#fff">SP</text>
+      <text x="37" y="154.4" font-weight="600" fill="#2b2a22">Sam Patel</text>
+      <text x="120" y="154.4" fill="#6f6656">Data Engineer</text>
+      <rect x="196" y="146.5" width="30" height="11" rx="5.5" fill="#2d5a3b"/><text x="202" y="154.2" font-size="6" fill="#f8f1e3">Offer</text>
+      <rect x="252" y="150.5" width="44" height="3" rx="1.5" fill="#efe3cd"/><rect x="252" y="150.5" width="41" height="3" rx="1.5" fill="#2d5a3b"/>
+    </g>
+    <rect x="10" y="163" width="300" height=".6" fill="#f1e8d6"/>
+    <g>
+      <circle cx="26" cy="174" r="6" fill="#8a7fa0"/><text x="22.6" y="176.4" font-size="5.6" font-weight="700" fill="#fff">RC</text>
+      <text x="37" y="176.4" font-weight="600" fill="#2b2a22">Riley Chen</text>
+      <text x="120" y="176.4" fill="#6f6656">Platform / SRE</text>
+      <rect x="196" y="168.5" width="26" height="11" rx="5.5" fill="#efe3cd"/><text x="202" y="176.2" font-size="6" fill="#6f6656">New</text>
+      <rect x="252" y="172.5" width="44" height="3" rx="1.5" fill="#efe3cd"/><rect x="252" y="172.5" width="27" height="3" rx="1.5" fill="#2d5a3b"/>
+    </g>
+    <rect x="10" y="185" width="300" height=".6" fill="#f1e8d6"/>
+    <g opacity=".7">
+      <circle cx="26" cy="196" r="6" fill="#d9a35a"/>
+      <text x="37" y="198.4" font-weight="600" fill="#2b2a22">Morgan Diaz</text>
+      <text x="120" y="198.4" fill="#6f6656">Frontend Engineer</text>
+    </g>
+  </g>
+</svg>

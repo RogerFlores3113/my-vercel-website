@@ -1,4 +1,4 @@
-import { BoringClient, JokeCard, CalendarWidget, ComingSoonLink, GameVersionLink } from './BoringClient'
+import { BoringClient, JokeCard, ComingSoonLink, GameVersionLink } from './BoringClient'
 import { GITHUB_URL, LINKEDIN_URL } from '@/app/lib/socialLinks'
 
 export default function Boring() {
@@ -17,7 +17,7 @@ export default function Boring() {
           <nav>
             <a href="#projects">projects</a><span className="sep">·</span>
             <a href="#about">about</a><span className="sep">·</span>
-            <a href="#chat">chat</a><span className="sep">·</span>
+            <a href="#connect">connect</a><span className="sep">·</span>
             <a href="/rflores_resume.pdf">resume</a>
             <span className="badges" aria-label="Profiles">
               <a className="badge gh" href={GITHUB_URL} target="_blank" rel="noopener" aria-label="GitHub" title="GitHub">
@@ -33,127 +33,78 @@ export default function Boring() {
             </span>
             <GameVersionLink />
           </nav>
+          <details className="rail-menu">
+            <summary aria-label="Menu">
+              <span>menu</span>
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+                <path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </summary>
+            <div className="rail-menu-panel">
+              <a href="#projects">projects</a>
+              <a href="#about">about</a>
+              <a href="#connect">connect</a>
+              <a href="/rflores_resume.pdf">resume</a>
+              <a href={GITHUB_URL} target="_blank" rel="noopener">github <span aria-hidden="true">↗</span></a>
+              <a href={LINKEDIN_URL} target="_blank" rel="noopener">linkedin <span aria-hidden="true">↗</span></a>
+              <GameVersionLink />
+            </div>
+          </details>
         </div>
       </header>
 
-      <div className="page" id="top">
+      <main className="page" id="top">
 
         {/* ═══════════ HERO ═══════════ */}
         <section className="hero">
 
-          <div className="hero-status">
-            <span className="live-dot" aria-hidden="true" />
-            <span>Open · May 2026</span>
-            <span className="sep">·</span>
-            <span>Builds, ships, answers pages</span>
-            <span className="sep">·</span>
-            <span>SF Bay Area</span>
-          </div>
-
-          {/* Atmosphere layer */}
+          {/* Atmosphere: layered vector dusk over the Bay (smooth SVG, never pixel art) */}
           <div className="atmos" aria-hidden="true">
-            {/* Sun */}
-            <div className="hero-sun" />
-
-            {/* Clouds */}
-            <div className="cloud c-a" style={{ top: '6%', transform: 'scale(0.9)', ['--dur' as string]: '110s', ['--delay' as string]: '-10s' }}>
-              <svg width="200" height="50" viewBox="0 0 200 50"><ellipse cx="40" cy="32" rx="40" ry="13" fill="rgba(255,250,240,0.78)"/><ellipse cx="90" cy="22" rx="38" ry="18" fill="rgba(255,250,240,0.88)"/><ellipse cx="140" cy="28" rx="46" ry="14" fill="rgba(255,250,240,0.82)"/><ellipse cx="180" cy="34" rx="24" ry="9" fill="rgba(255,250,240,0.7)"/></svg>
-            </div>
-            <div className="cloud c-b" style={{ top: '13%', transform: 'scale(1.15)', ['--dur' as string]: '150s', ['--delay' as string]: '-45s' }}>
-              <svg width="240" height="46" viewBox="0 0 240 46"><ellipse cx="60" cy="26" rx="58" ry="12" fill="rgba(255,250,240,0.68)"/><ellipse cx="140" cy="20" rx="66" ry="14" fill="rgba(255,250,240,0.72)"/><ellipse cx="210" cy="26" rx="30" ry="9" fill="rgba(255,250,240,0.6)"/></svg>
-            </div>
-            <div className="cloud c-c" style={{ top: '19%', transform: 'scale(0.75)', ['--dur' as string]: '95s', ['--delay' as string]: '-70s' }}>
-              <svg width="160" height="38" viewBox="0 0 160 38"><ellipse cx="40" cy="20" rx="40" ry="10" fill="rgba(255,250,240,0.6)"/><ellipse cx="100" cy="18" rx="50" ry="11" fill="rgba(255,250,240,0.65)"/></svg>
-            </div>
-            <div className="cloud c-d" style={{ top: '26%', transform: 'scale(1.3)', ['--dur' as string]: '175s', ['--delay' as string]: '-120s' }}>
-              <svg width="280" height="48" viewBox="0 0 280 48"><ellipse cx="60" cy="26" rx="58" ry="12" fill="rgba(255,250,240,0.55)"/><ellipse cx="160" cy="20" rx="80" ry="14" fill="rgba(255,250,240,0.62)"/><ellipse cx="245" cy="26" rx="34" ry="10" fill="rgba(255,250,240,0.5)"/></svg>
-            </div>
-            <div className="cloud c-e" style={{ top: '34%', transform: 'scale(0.85)', ['--dur' as string]: '130s', ['--delay' as string]: '-25s' }}>
-              <svg width="200" height="44" viewBox="0 0 200 44"><ellipse cx="50" cy="24" rx="48" ry="11" fill="rgba(255,250,240,0.55)"/><ellipse cx="120" cy="20" rx="58" ry="12" fill="rgba(255,250,240,0.6)"/><ellipse cx="180" cy="26" rx="24" ry="8" fill="rgba(255,250,240,0.48)"/></svg>
-            </div>
-            <div className="cloud c-f" style={{ top: '41%', opacity: 0.55, transform: 'scale(0.7)', ['--dur' as string]: '100s', ['--delay' as string]: '-90s' }}>
-              <svg width="160" height="36" viewBox="0 0 160 36"><ellipse cx="40" cy="18" rx="40" ry="9" fill="rgba(255,250,240,0.5)"/><ellipse cx="110" cy="16" rx="50" ry="11" fill="rgba(255,250,240,0.55)"/></svg>
-            </div>
-            <div className="cloud c-g" style={{ top: '48%', opacity: 0.5, transform: 'scale(1.1)', ['--dur' as string]: '165s', ['--delay' as string]: '-55s' }}>
-              <svg width="240" height="40" viewBox="0 0 240 40"><ellipse cx="60" cy="22" rx="60" ry="11" fill="rgba(255,250,240,0.42)"/><ellipse cx="160" cy="18" rx="70" ry="11" fill="rgba(255,250,240,0.48)"/></svg>
+            <div className="px-wrap" data-parallax="0.18">
+              <img className="land" src="/boring/hero-sun.svg" alt="" />
             </div>
 
-            {/* Planes */}
-            <div className="plane plane-a"><span className="trail" /><span className="caret">›</span></div>
-            <div className="plane plane-b"><span className="trail" /><span className="caret">›</span></div>
+            {/* Clouds drift through the right of the sky only, clear of the name */}
+            <div className="cloud c1"><img src="/boring/cloud-a.svg" alt="" /></div>
+            <div className="cloud c2"><img src="/boring/cloud-b.svg" alt="" /></div>
+            <div className="cloud c3"><img src="/boring/cloud-c.svg" alt="" /></div>
+            <div className="cloud c4"><img src="/boring/cloud-c.svg" alt="" /></div>
+            <div className="cloud c5"><img src="/boring/cloud-d.svg" alt="" /></div>
 
-            {/* Mountains far */}
-            <div className="px-wrap" data-parallax="0.06">
-              <div className="mountains mountains-far">
-                <svg viewBox="0 0 2560 220" preserveAspectRatio="none">
-                  <defs>
-                    <clipPath id="farMtnClip" clipPathUnits="userSpaceOnUse">
-                      <path d="M0 220 L0 130 L80 110 L150 130 L240 80 L320 120 L400 70 L500 110 L600 60 L700 95 L800 50 L900 90 L1000 65 L1100 95 L1200 55 L1300 90 L1400 70 L1500 105 L1600 80 L1700 115 L1800 70 L1900 105 L2000 60 L2100 95 L2200 75 L2300 110 L2400 80 L2500 110 L2560 95 L2560 220 Z" />
-                    </clipPath>
-                    <linearGradient id="snowShade" x1="0" x2="0" y1="0" y2="1">
-                      <stop offset="0%" stopColor="rgba(255,253,247,1)" />
-                      <stop offset="55%" stopColor="rgba(255,250,240,0.96)" />
-                      <stop offset="88%" stopColor="rgba(248,242,228,0.7)" />
-                      <stop offset="100%" stopColor="rgba(232,222,200,0.3)" />
-                    </linearGradient>
-                    <filter id="snowRough" x="-5%" y="-5%" width="110%" height="110%">
-                      <feTurbulence type="fractalNoise" baseFrequency="0.018 0.045" numOctaves={2} seed={9} result="n" />
-                      <feDisplacementMap in="SourceGraphic" in2="n" scale={14} />
-                    </filter>
-                    <filter id="snowRoughFine" x="-5%" y="-5%" width="110%" height="110%">
-                      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.08" numOctaves={2} seed={3} result="n" />
-                      <feDisplacementMap in="SourceGraphic" in2="n" scale={6} />
-                    </filter>
-                  </defs>
-                  <path d="M0 220 L0 130 L80 110 L150 130 L240 80 L320 120 L400 70 L500 110 L600 60 L700 95 L800 50 L900 90 L1000 65 L1100 95 L1200 55 L1300 90 L1400 70 L1500 105 L1600 80 L1700 115 L1800 70 L1900 105 L2000 60 L2100 95 L2200 75 L2300 110 L2400 80 L2500 110 L2560 95 L2560 220 Z" fill="#b8c4ce" />
-                  <g clipPath="url(#farMtnClip)">
-                    <g filter="url(#snowRough)">
-                      <path fill="rgba(255,250,240,0.55)" d="M -50 -10 L 2610 -10 L 2610 120 L 2540 122 L 2480 108 L 2420 118 L 2370 108 L 2300 116 L 2240 118 L 2180 108 L 2120 100 L 2060 102 L 2000 110 L 1950 102 L 1900 102 L 1850 100 L 1800 110 L 1750 116 L 1700 110 L 1640 106 L 1600 116 L 1550 100 L 1500 108 L 1440 100 L 1400 108 L 1340 106 L 1280 100 L 1220 92 L 1180 92 L 1140 100 L 1080 98 L 1040 92 L 1000 100 L 940 92 L 900 100 L 860 100 L 820 96 L 800 96 L 770 90 L 730 100 L 690 102 L 650 96 L 600 98 L 560 96 L 510 110 L 460 112 L 410 100 L 360 116 L 320 124 L 270 110 L 240 114 L 195 108 L 150 124 L 100 118 L 50 122 L 0 132 Z" />
-                    </g>
-                    <g filter="url(#snowRough)">
-                      <path fill="url(#snowShade)" d="M -50 -10 L 2610 -10 L 2610 102 L 2540 102 L 2480 90 L 2420 102 L 2380 92 L 2320 100 L 2260 96 L 2200 102 L 2150 90 L 2090 92 L 2030 88 L 1980 88 L 1940 84 L 1900 90 L 1860 88 L 1820 96 L 1780 94 L 1740 102 L 1690 96 L 1640 96 L 1600 102 L 1560 88 L 1510 92 L 1470 96 L 1430 86 L 1395 90 L 1350 84 L 1300 92 L 1250 84 L 1210 82 L 1170 78 L 1130 90 L 1090 92 L 1050 84 L 1010 86 L 980 82 L 940 76 L 900 88 L 860 92 L 820 84 L 800 80 L 780 80 L 740 76 L 700 90 L 660 90 L 620 82 L 590 82 L 550 88 L 510 98 L 470 94 L 430 100 L 400 88 L 370 88 L 330 98 L 280 96 L 240 96 L 200 96 L 160 110 L 110 102 L 60 108 L 0 116 Z" />
-                    </g>
-                    <g filter="url(#snowRoughFine)">
-                      <path fill="rgba(255,253,247,0.98)" d="M -50 -10 L 2610 -10 L 2610 92 L 2560 96 L 2520 80 L 2480 82 L 2440 86 L 2400 90 L 2370 82 L 2330 80 L 2280 80 L 2230 78 L 2200 88 L 2170 80 L 2130 78 L 2080 76 L 2040 74 L 2000 80 L 1970 72 L 1930 72 L 1890 76 L 1860 78 L 1830 80 L 1800 84 L 1770 80 L 1740 78 L 1700 76 L 1660 78 L 1620 80 L 1600 86 L 1570 76 L 1540 76 L 1500 78 L 1460 78 L 1420 76 L 1400 80 L 1370 76 L 1340 72 L 1300 76 L 1260 72 L 1220 70 L 1200 72 L 1170 66 L 1140 72 L 1100 76 L 1060 72 L 1020 72 L 1000 76 L 970 72 L 940 68 L 910 70 L 870 72 L 830 70 L 800 70 L 770 68 L 730 64 L 700 76 L 670 74 L 640 70 L 610 72 L 590 70 L 560 76 L 520 80 L 480 82 L 440 84 L 410 80 L 380 78 L 350 86 L 310 84 L 270 82 L 240 80 L 210 80 L 170 86 L 130 92 L 90 88 L 50 92 L 0 96 Z" />
-                    </g>
-                  </g>
-                  <g fill="rgba(255,253,247,0.98)">
-                    <polygon points="590,73 600,58 612,73" />
-                    <polygon points="790,63 800,48 812,63" />
-                    <polygon points="1190,69 1200,53 1212,69" />
-                    <polygon points="1990,73 2000,58 2012,73" />
-                  </g>
-                  <g fill="rgba(255,220,170,0.45)">
-                    <polygon points="590,73 600,58 595,66" />
-                    <polygon points="790,63 800,48 795,55" />
-                    <polygon points="1190,69 1200,53 1195,61" />
-                    <polygon points="1990,73 2000,58 1995,65" />
-                  </g>
-                </svg>
-              </div>
-            </div>
+            {/* A small high-wing trainer */}
+            <div className="plane"><img src="/boring/plane.svg" alt="" /></div>
 
-            {/* Mountains mid */}
-            <div className="px-wrap" data-parallax="0.12">
-              <div className="mountains mountains-mid">
-                <svg viewBox="0 0 2560 220" preserveAspectRatio="none">
-                  <path d="M0 220 L0 165 L80 130 L160 160 L240 110 L340 150 L420 100 L520 150 L620 90 L720 140 L820 95 L920 135 L1020 100 L1120 145 L1220 105 L1320 145 L1420 100 L1520 140 L1620 95 L1720 140 L1820 105 L1920 145 L2020 95 L2120 135 L2220 110 L2320 145 L2420 100 L2520 130 L2560 120 L2560 220 Z" fill="#7d8a8e" />
-                </svg>
-              </div>
+            {/* Landscape layers, back to front. Birds share the land's frame so they stay in front of the sun.
+                Parallax: distant layers lag behind the scroll (larger rate), the meadow stays put. */}
+            <div className="px-wrap" data-parallax="0.14">
+              <img className="land" src="/boring/hero-far.svg" alt="" />
             </div>
-
-            {/* Mountains near */}
-            <div className="px-wrap" data-parallax="0.22">
-              <div className="mountains mountains-near">
-                <svg viewBox="0 0 2560 180" preserveAspectRatio="none">
-                  <path d="M0 180 L0 110 L60 90 L140 120 L220 80 L300 110 L380 75 L460 115 L540 80 L620 110 L700 75 L780 115 L860 80 L940 110 L1020 75 L1100 115 L1180 85 L1260 110 L1340 80 L1420 115 L1500 80 L1580 110 L1660 85 L1740 115 L1820 80 L1900 110 L1980 75 L2060 115 L2140 80 L2220 110 L2300 80 L2380 115 L2460 85 L2540 110 L2560 100 L2560 180 Z" fill="#4a6f3e" />
-                </svg>
-              </div>
+            <div className="px-wrap birds-wrap" data-parallax="0.14">
+              <img className="land birds" src="/boring/birds.svg" alt="" />
             </div>
+            <div className="px-wrap" data-parallax="0.09">
+              <img className="land" src="/boring/hero-mid.svg" alt="" />
+            </div>
+            <div className="px-wrap" data-parallax="0.04">
+              <img className="land" src="/boring/hero-ridge.svg" alt="" />
+            </div>
+            {/* The nearest layer never moves, so the meadow always meets the About mist */}
+            <div className="px-wrap">
+              <img className="land near" src="/boring/hero-near.svg" alt="" />
+            </div>
+            <div className="fog" />
           </div>
 
           {/* Hero content */}
           <div className="hero-content">
+            <div className="hero-status">
+              <span className="live-dot" aria-hidden="true" />
+              <span>AI agents @ LiveFlow</span>
+              <span className="sep" aria-hidden="true">·</span>
+              <span>Builds, ships, answers pages</span>
+              <span className="sep" aria-hidden="true">·</span>
+              <span>SF Bay Area</span>
+            </div>
             <h1 className="name">
               <span className="word">Roger</span>
               <span className="word last">Flores</span>
@@ -176,8 +127,8 @@ export default function Boring() {
               <p>
                 I&apos;m an AI engineer in the SF Bay Area. Northeastern CS, then
                 production work for Fortune 500s and county governments. These
-                days I&apos;m working as a software engineer — AI agents @
-                LiveFlow, and building projects that solve problems for friends
+                days I&apos;m a software engineer building AI agents at
+                LiveFlow, and making projects that solve problems for friends
                 and family.
               </p>
               <p>
@@ -194,8 +145,7 @@ export default function Boring() {
               <p>
                 I&apos;m always happy to chat about anything! You can reach me at{' '}
                 <a href="mailto:rflores3113@gmail.com">rflores3113@gmail.com</a>,
-                or <a href="#chat" className="anchor">book a 15-minute call</a> on
-                my calendar below.
+                or <a href={LINKEDIN_URL} target="_blank" rel="noopener" className="anchor">connect on LinkedIn</a>.
               </p>
             </div>
 
@@ -254,7 +204,7 @@ export default function Boring() {
                   <span className="url">podium.rogerflores.dev</span>
                 </div>
                 <div className="pthumb pthumb-tall">
-                  <img src="/screenshots/podium.png" alt="Podium screenshot" />
+                  <img src="/screenshots/podium.png" alt="" />
                 </div>
               </div>
             </div>
@@ -268,7 +218,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">experiments.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/experiments.png" alt="Experiments screenshot" />
+                  <img src="/screenshots/experiments.png" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Experiments <span className="badge live">Live</span></div>
@@ -284,7 +234,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">longdle.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/longdle.png" alt="Longdle screenshot" />
+                  <img src="/screenshots/longdle.png" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Longdle <span className="badge live">Live</span></div>
@@ -300,7 +250,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">property.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/property.png" alt="Property screenshot" />
+                  <img src="/screenshots/property.png" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Property <span className="badge wip">Discontinued</span></div>
@@ -316,7 +266,7 @@ export default function Boring() {
               <div className="pwindow">
                 <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">short.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <img src="/screenshots/short.png" alt="Short screenshot" />
+                  <img src="/screenshots/short.png" alt="" />
                 </div>
                 <div className="pmeta">
                   <div className="ptitle">Short <span className="badge live">Live</span></div>
@@ -326,22 +276,54 @@ export default function Boring() {
               </div>
             </a>
 
+            {/* Talent Search */}
+            <a className="bcard" href="https://github.com/RogerFlores3113/talent-tracker" target="_blank" rel="noopener" data-page="1">
+              <div className="pwindow">
+                <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">github.com/RogerFlores3113/talent-tracker</span></div>
+                <div className="pthumb">
+                  <img src="/screenshots/talent-search.svg" alt="" />
+                </div>
+                <div className="pmeta">
+                  <div className="ptitle">Talent Search <span className="badge live">Released</span></div>
+                  <p className="pblurb">A candidate database for recruiters that lives on their own computer. Fast search, a pipeline for every job, and their AI app does the typing.</p>
+                  <div className="ptags"><span className="ptag">Python</span><span className="ptag">FastAPI</span><span className="ptag">MCP</span></div>
+                  <div className="popen"><span>GitHub</span><span className="arrow">↗</span></div>
+                </div>
+              </div>
+            </a>
+
+            {/* Job App Tracker */}
+            <div className="bcard private" data-page="1">
+              <div className="pwindow">
+                <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">localhost · job app tracker</span></div>
+                <div className="pthumb">
+                  <img src="/screenshots/job-app-tracker.svg" alt="Mockup of Job App Tracker's Today list and job board" />
+                </div>
+                <div className="pmeta">
+                  <div className="ptitle">Job App Tracker <span className="badge wip">Private</span></div>
+                  <p className="pblurb">Talent Search&apos;s sibling, for job seekers. Every job you saved or applied to, where it stands, who you talked to, and what to follow up on. Runs on your own computer.</p>
+                  <div className="ptags"><span className="ptag">Python</span><span className="ptag">FastAPI</span><span className="ptag">MCP</span></div>
+                  <div className="popen muted"><span>Private repo</span></div>
+                </div>
+              </div>
+            </div>
+
             {/* Search */}
             <div className="bcard coming" data-page="1" aria-hidden="true">
               <div className="pwindow">
                 <div className="pbar"><span className="dot d" /><span className="dot d" /><span className="dot d" /><span className="url">search.rogerflores.dev</span></div>
                 <div className="pthumb">
-                  <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice">
+                  <svg viewBox="0 0 320 200" preserveAspectRatio="xMidYMid meet">
                     <rect width="320" height="200" fill="#15201c" />
                     <g stroke="#3d5a3a" strokeWidth="1" fill="#1a2418">
                       <rect x="30" y="34" width="200" height="120" rx="4" />
                       <rect x="60" y="54" width="200" height="120" rx="4" />
                       <rect x="90" y="74" width="200" height="120" rx="4" />
                     </g>
-                    <g stroke="#c25a30" strokeWidth="2" fill="none" strokeLinecap="round">
-                      <path d="M50 50 L80 70" />
-                      <path d="M80 90 L110 110" />
-                      <path d="M110 130 L140 150" />
+                    <g stroke="#e89c5e" strokeWidth="2" fill="none" strokeLinecap="round">
+                      <path d="M188 106 L182 101" />
+                      <path d="M186 116 L178 115" />
+                      <path d="M195 100 L193 93" />
                     </g>
                     <g fill="#f4ead0">
                       <path d="M200 110 L210 124 L204 124 L208 134 L204 136 L200 126 L196 130 Z" />
@@ -365,64 +347,42 @@ export default function Boring() {
           </div>
         </section>
 
-        {/* ═══════════ CHAT (calendar) ═══════════ */}
-        <section className="calendar" id="chat">
-          <div className="calendar-grid">
+        {/* ═══════════ CONNECT ═══════════ */}
+        <section className="cta closer" id="connect">
+          <div className="seclabel">Say hi</div>
+          <div className="cta-grid">
             <div>
-              <span className="seclabel">Book 15 minutes</span>
-              <h2>Want to <em>chat</em>? Pick a green day.</h2>
+              <h2 className="cta-title">Not job hunting, but <em>happy to connect</em>.</h2>
               <p>
-                I&apos;m always happy to chat about anything! You can reach me at{' '}
-                <a href="mailto:rflores3113@gmail.com" style={{ color: 'var(--rust)', borderBottom: '1px solid var(--rust)', paddingBottom: '1px' }}>rflores3113@gmail.com</a>,
-                or book a 15-minute call on my calendar below.
+                I&apos;m not looking for a new role right now, but I&apos;m
+                always up for meeting new people. Find me on LinkedIn or drop
+                me an email.
               </p>
               <div className="cta-row">
-                <a className="book-cta primary" href="https://cal.com/rogerflores/15min" target="_blank" rel="noopener">
-                  Open booking page
+                <a className="mail-btn" href={LINKEDIN_URL} target="_blank" rel="noopener">
+                  Connect on LinkedIn
                   <span className="arrow">↗</span>
                 </a>
-                <a className="book-cta secondary" href="mailto:rflores3113@gmail.com">
-                  Email me
+                <a className="mail-btn ghost" href="mailto:rflores3113@gmail.com">
+                  rflores3113@gmail.com
                   <span className="arrow">→</span>
                 </a>
               </div>
-              <div className="book-note" />
-            </div>
-
-            <CalendarWidget />
-          </div>
-        </section>
-
-        {/* ═══════════ CLOSER ═══════════ */}
-        <section className="cta closer">
-          <div className="seclabel" style={{ color: 'var(--rust)' }}>Open to work</div>
-          <div className="cta-grid">
-            <div>
-              <h4>Open to <em>Software Engineering</em> roles.</h4>
-              <p>
-                AI, Forward Deployed, or Founding engineering. SF Bay Area
-                or remote. Happy to chat even if the timing isn&apos;t right!
-              </p>
-              <a className="mail-btn" href="mailto:rflores3113@gmail.com">
-                rflores3113@gmail.com
-                <span className="arrow">→</span>
-              </a>
               <div className="cta-also">
-                or grab the <a href="/rflores_resume.pdf">resume (pdf)</a> ·{' '}
-                <a href={LINKEDIN_URL}>LinkedIn</a>
+                or grab the <a href="/rflores_resume.pdf">resume (pdf)</a>
               </div>
             </div>
 
             <div className="cta-grid-cells">
-              <div className="cell"><div className="k">Status</div><div className="v">Open · May 2026</div></div>
+              <div className="cell"><div className="k">Status</div><div className="v">Happily employed</div></div>
               <div className="cell"><div className="k">Location</div><div className="v">SF Bay Area</div></div>
-              <div className="cell"><div className="k">Looking for</div><div className="v">AI · FDE · founding</div></div>
+              <div className="cell"><div className="k">Best way</div><div className="v">LinkedIn</div></div>
               <div className="cell"><div className="k">Reply within</div><div className="v">~24h</div></div>
             </div>
           </div>
         </section>
 
-      </div>
+      </main>
 
       {/* ─── FOOTER ─── */}
       <footer>
