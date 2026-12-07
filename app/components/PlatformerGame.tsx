@@ -14,7 +14,8 @@ import {
 
 // ─── Room config (order = left-to-right in the world) ─────────────────────────
 // Walk off the right edge of the grove into the lakeshore, and back. Past the
-// lakeshore's right edge is Coconut Toss, a scene of its own (peggle/).
+// grove's left edge is Coconut Toss, a scene of its own (peggle/), so the
+// world reads Coconut Toss < grove > lakeshore.
 const ROOMS = [
   { key: "grove" },
   { key: "lakeshore" },
@@ -315,8 +316,10 @@ export function PlatformerGame() {
           name: "grove",
           spawn: { x: [0.5, -10], top: 286 },
           platforms: [
-            // A low hop in the bamboo by the prayer flags, on a stake
-            { x: [0, 72],      top: 66,  w: 84, support: "post" },
+            // A low hop between the About Me sign and the tree roots, on a
+            // stake (it stood in the bamboo at [0, 72] until the Coconut Toss
+            // post took the left edge)
+            { x: [0.5, -210],  top: 66,  w: 84, support: "post" },
             // Up the tree, zigzagging round the trunk (each step <= 72):
             // the root mound, the low left branch, the right dome, the fork
             // (spawn), the middle tier and the perch in the top dome.
@@ -332,7 +335,10 @@ export function PlatformerGame() {
             { x: [0.5, 290],  modalId: "projects" },
           ],
           socials: SOCIALS,
-          exits: [{ to: "lakeshore", side: "right", label: "Lakeshore" }],
+          exits: [
+            { to: COCONUT_TOSS_KEY, side: "left", label: "Coconut Toss" },
+            { to: "lakeshore", side: "right", label: "Lakeshore" },
+          ],
         },
         { // 1 lakeshore — a pavilion by the water
           name: "lakeshore",
@@ -349,15 +355,11 @@ export function PlatformerGame() {
           ],
           signs: [
             { x: [0.5, -380], modalId: "about"   },
-            // Left of where it stood before the Coconut Toss post took the
-            // right edge, so the two boards never touch on a 1280px world.
-            { x: [0.5, 320],  modalId: "reading" },
+            { x: [0.5, 400],  modalId: "reading" },
           ],
           socials: SOCIALS,
-          exits: [
-            { to: "grove", side: "left", label: "Grove" },
-            { to: COCONUT_TOSS_KEY, side: "right", label: "Coconut Toss" },
-          ],
+          // The right edge is a plain wall: the world ends at the boat.
+          exits: [{ to: "grove", side: "left", label: "Grove" }],
         },
       ];
       const atX = (x: X, width: number) => Math.round(x[0] * width + x[1]);
@@ -1078,15 +1080,16 @@ export function PlatformerGame() {
               this.treeSink = Math.max(0, Math.min(16, Math.ceil((need - crownTop) / S)));
             }
             tree = onGround("hero-tree", c, D_TREE, 4 + this.treeSink);
-            // Bamboo grove with prayer flags strung between two clumps (left
-            // edge), and one clump behind the exit post (right edge).
+            // Bamboo grove with prayer flags strung between two clumps behind
+            // the Coconut Toss post (left edge), and one clump behind the
+            // Lakeshore post (right edge).
             const flagsX = Math.round(Math.max(48, width * 0.035)) + 101;
             bamboo(flagsX - 101, "a", false);
             bamboo(flagsX + 105, "b", true);
             this.add.image(flagsX, groundY - 236, "prayer-flags")
               .setOrigin(0.5, 0).setScale(S).setDepth(D_BGPROP + 0.1);
             bamboo(width - 44, "a", true);
-            // Stone lantern between the Projects sign and the exit post, where
+            // Stone lantern between the Projects sign and the Lakeshore post, where
             // there is room for it (not in a 1280-wide world).
             {
               const lx = Math.min(c + 430, width - 250);
@@ -1101,7 +1104,6 @@ export function PlatformerGame() {
               ["tall-grass", c + 236,      true],
               ["flowers-a",  c + 400,      true],
             );
-            onGround("mushrooms", c - 470, D_BGPROP + 0.2, 2, true);
             ffSpots = [
               [flagsX, groundY - 120], [c - 60, groundY - 60],
               [c + 150, groundY - 300], [c + 420, groundY - 140],
@@ -1346,6 +1348,14 @@ export function PlatformerGame() {
             });
           }
 
+          // Grove mushrooms, left of the About Me sign, where they clear the
+          // Coconut Toss post (wider worlds; the stone lantern does the same).
+          if (!lake) {
+            const post = this.exitPosts.find(p => p.side === "left");
+            const mx = c - 470, half = 29 * S;
+            if (!post || mx - half >= post.r + 4 * S) onGround("mushrooms", mx, D_BGPROP + 0.2, 2, true);
+          }
+
           const onModal = (e: Event) => {
             const id = (e as CustomEvent<{ modalId: string }>).detail?.modalId;
             if (!id) return;
@@ -1388,7 +1398,8 @@ export function PlatformerGame() {
           // ── Off-screen cues for signs, social tiles and the other room ────────
           // Each sits on a small dark plate so the dirt/cobbles don't show
           // through the letters. On a wide screen everything is in view but
-          // the other room, so only its cue ("Lakeshore >") shows there.
+          // the other rooms, so only their cues ("< Coconut Toss", "Lakeshore >")
+          // show there.
           {
             const CUE_PLATE: Plate = { padX: 2, padY: 0, alpha: 0.72 };
             const cueTex = (key: string, s: string) => {
@@ -1660,7 +1671,8 @@ export function PlatformerGame() {
             const read = THEMES[0].signs.filter(sd => READ_SIGNS.has(sd.modalId)).length;
             const since = time - this.roomStart;
             if (read === THEMES[0].signs.length || (read > 0 && since >= 20000) || since >= 30000) {
-              if (this.showBubble("There's more past the bamboo >", true, false)) {
+              // Both ways now: Coconut Toss to the left, the lakeshore to the right.
+              if (this.showBubble("< There's more past the bamboo >", true, false)) {
                 SESSION.moreHinted = true;
                 this.hintUntil = time + 4500;
               }
@@ -2241,7 +2253,10 @@ export function PlatformerGame() {
       const roomScenes = ROOMS.map((r, i) => new RoomScene({ key: r.key }, i));
       const TossScene = makePeggleScene(Phaser, {
         font: PIXEL_FONT,
-        backKey: "lakeshore",
+        // Coconut Toss lies past the grove's left edge: coming back, the panda
+        // walks in from that edge, by the signpost, facing right.
+        backKey: "grove",
+        backFromLeft: true,
         isUiOpen: () => uiOpenRef.current,
       });
 

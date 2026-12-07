@@ -33,8 +33,10 @@ export type PeggleAction = "play" | "next" | "retry" | "again" | "back";
 export type PeggleDeps = {
   /** Resolved pixel font family (see loadPixelFont). */
   font: string;
-  /** Scene key of the room the back button returns to (entered from its right edge). */
+  /** Scene key of the room the back button returns to. */
   backKey: string;
+  /** True when that room is entered from its left edge (Coconut Toss lies past it). */
+  backFromLeft: boolean;
   /** True while a React overlay (pause menu, panel) is open: the board freezes. */
   isUiOpen: () => boolean;
 };
@@ -214,7 +216,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     }
 
     init(data: { level?: number; total?: number; skipIntro?: boolean }) {
-      // Entered from the lakeshore (no level given): resume the run where it
+      // Entered from the grove (no level given): resume the run where it
       // stood, at the start of that board.
       const saved = data?.level === undefined ? readProgress() : null;
       this.levelIndex = Math.max(0, Math.min(LEVELS.length - 1, data?.level ?? saved?.level ?? 0));
@@ -1781,7 +1783,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     }
 
     private goBack() {
-      this.fadeThen(() => this.scene.start(deps.backKey, { fromLeft: false }));
+      this.fadeThen(() => this.scene.start(deps.backKey, { fromLeft: deps.backFromLeft }));
     }
 
     // ── Debug hooks (dev only) ──────────────────────────────────────────────

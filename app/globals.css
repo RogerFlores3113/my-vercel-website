@@ -1243,7 +1243,7 @@ a {
    COCONUT TOSS (third scene)
    ============================================ */
 
-/* "< Lakeshore": top-left, the same keycap as the pause button. */
+/* "< Grove": top-left, the same keycap as the pause button. */
 .gm-toss-back {
   position: fixed;
   top: calc(12px + env(safe-area-inset-top, 0px));

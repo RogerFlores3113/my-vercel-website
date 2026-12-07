@@ -476,8 +476,8 @@ export function TouchControls({
 // keycap and wood-panel style as the pause menu.
 export function TossBackButton({ onClick }: { onClick: () => void }) {
   return (
-    <button onClick={onClick} className="px-key gm-toss-back" aria-label="Back to the lakeshore">
-      <span aria-hidden="true">&lt;</span> Lakeshore
+    <button onClick={onClick} className="px-key gm-toss-back" aria-label="Back to the grove">
+      <span aria-hidden="true">&lt;</span> Grove
     </button>
   );
 }
@@ -562,15 +562,15 @@ export function TossPanel({ panel, onAction, isTouch }: {
       ? [["Board score", fmt(panel.boardScore)], ["Total score", fmt(panel.total)]]
       : [["Score", fmt(panel.boardScore)]];
     buttons = panel.last
-      ? [["again", "Play again"], ["back", "Back to Lakeshore"]]
-      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["back", "Back to Lakeshore"]];
+      ? [["again", "Play again"], ["back", "Back to Grove"]]
+      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["back", "Back to Grove"]];
   } else {
     title = "Out of tosses";
     body = panel.left <= 3
       ? `So close! Just ${panel.left} lantern${panel.left === 1 ? "" : "s"} to go.`
       : `${panel.left} lanterns left`;
     rows = [["Score", fmt(panel.score)]];
-    buttons = [["retry", `Retry ${panel.board}`], ["back", "Back to Lakeshore"]];
+    buttons = [["retry", `Retry ${panel.board}`], ["back", "Back to Grove"]];
   }
   return (
     <div className={`gm-backdrop gm-toss-backdrop${panel.kind === "intro" ? " gm-toss-backdrop--light" : ""}`}>
