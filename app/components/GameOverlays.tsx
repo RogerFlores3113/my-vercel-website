@@ -500,27 +500,16 @@ export function TouchControls({
 }
 
 // ─── Sound toggle ─────────────────────────────────────────────────────────────
-// A speaker keycap: top-right on desktop; on touch, left of the pause button,
-// or under it in the rooms on narrow phones (the move hint fills the top row
-// there). M does the same. Placed inline, as it depends on the scene.
-export function MuteButton({ muted, onToggle, touch, room }: {
-  muted: boolean; onToggle: () => void; touch: boolean; room: boolean;
+// A speaker keycap: top-right on desktop; on touch, left of the pause button
+// in every scene, so it never moves. M does the same.
+export function MuteButton({ muted, onToggle, touch }: {
+  muted: boolean; onToggle: () => void; touch: boolean; room?: boolean;
 }) {
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia?.("(max-width: 560px)");
-    if (!mq) return;
-    const on = () => setNarrow(mq.matches);
-    on();
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, []);
-  const under = touch && room && narrow;
   const style: React.CSSProperties = {
     // Above the Coconut Toss panel backdrop (200): sound is what a player wants off on the win or lose screen.
     position: "fixed", zIndex: 210, touchAction: "manipulation",
-    top: `calc(${under ? 68 : 12}px + env(safe-area-inset-top, 0px))`,
-    right: touch && !under ? 66 : 12,
+    top: "calc(12px + env(safe-area-inset-top, 0px))",
+    right: touch ? 66 : 12,
   };
   return (
     <button

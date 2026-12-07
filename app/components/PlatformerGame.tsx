@@ -1229,11 +1229,12 @@ export function PlatformerGame() {
           // Desktop: always shown. Touch: until the first move of the session.
           if (!touchLike || !SESSION.touchHudFaded) {
             if (touchLike) {
-              // Kept clear of the pause button (top-right, ~56px); fades after
-              // the first move.
-              const [hx, hy] = this.hudPos((screenW - 56) / 2, 12);
-              this.hud = this.pixelText(hx, hy, "< > move · JUMP · READ signs",
-                { origin: [0.5, 0], key: "hud-touch", plate: { padX: 4 } });
+              // Kept clear of the sound and pause keys (top-right, ~112px);
+              // fades after the first move. Narrow phones drop "signs" to fit.
+              const short = screenW <= 560;
+              const [hx, hy] = this.hudPos((screenW - 112) / 2, 12);
+              this.hud = this.pixelText(hx, hy, short ? "< > move · JUMP · READ" : "< > move · JUMP · READ signs",
+                { origin: [0.5, 0], key: short ? "hud-touch-short" : "hud-touch", plate: { padX: 4 } });
               this.hudFadesOnMove = true;
             } else {
               const [hx, hy] = this.hudPos(screenW / 2, 10);
@@ -1989,46 +1990,68 @@ export function PlatformerGame() {
             cues: { left: Phaser.GameObjects.Image | null; right: Phaser.GameObjects.Image | null },
             xs: number[], keyOf: (i: number) => string, worldY: number,
             rects?: Array<readonly [number, number, number, number] | undefined>,
+            labels?: string[],
           ) => {
             if (!cues.left || !cues.right) return;
             let li = -1, ri = -1;
+            // A hidden exit that is not the nearest item rides along on the
+            // same plate ("< About Me · Coconut Toss"), so a phone shows the
+            // way to the other rooms from the start.
+            let lRoom = -1, rRoom = -1;
             for (let i = 0; i < xs.length; i++) {
               const r = rects?.[i];
               const side = r ? hiddenSide(r)
                 : xs[i] + 24 < view.x ? "l" : xs[i] - 24 > view.right ? "r" : null;
-              if (side === "l") li = i;                         // nearest to the left
-              else if (side === "r" && ri < 0) ri = i;          // nearest to the right
+              const room = keyOf(i).startsWith("room-");
+              if (side === "l") { li = i; if (room && lRoom < 0) lRoom = i; }   // nearest to the left
+              else if (side === "r") { if (ri < 0) ri = i; if (room) rRoom = i; } // nearest to the right
             }
             // Screen px (no vertical scroll), or a fixed lane under the HUD on
             // a landscape phone, where the soil row is behind the buttons.
             const y = this.landscape ? this.LS_CUE_Y : worldY * this.zoom;
-            const place = (img: Phaser.GameObjects.Image, idx: number, side: "l" | "r") => {
+            const place = (img: Phaser.GameObjects.Image, idx: number, side: "l" | "r", pair = true) => {
               const on = idx >= 0 && !uiOpen;
               img.setVisible(on);
               if (!on) return;
-              const key = `edge-${side}-${keyOf(idx)}`;
+              let key = `edge-${side}-${keyOf(idx)}`;
+              const extra = side === "l" ? lRoom : rRoom;
+              if (pair && labels && this.cueTex && extra >= 0 && extra !== idx) {
+                const names = side === "l" ? [labels[idx], labels[extra]] : [labels[extra], labels[idx]];
+                const s = names.join(" · ");
+                key = `edge-${side}-pair-${s}`;
+                this.cueTex(key, side === "l" ? `< ${s}` : `${s} >`);
+              }
               if (img.texture.key !== key) img.setTexture(key);
               const [hx, hy] = this.hudPos(side === "l" ? 4 : this.scale.width - 4, y);
               img.setPosition(Math.round(hx), Math.round(hy));
             };
             place(cues.left, li, "l");
             place(cues.right, ri, "r");
+            // Paired cues that would run into each other (narrow phones) fall
+            // back to one name each, and a side with a hidden exit takes turns
+            // naming the nearest sign and the other room, every 2.5 s.
+            const clash = () => cues.left!.visible && cues.right!.visible &&
+              cues.left!.getBounds().right + 6 > cues.right!.getBounds().left;
+            const turn = Math.floor(this.time.now / 2500) % 2 === 1;
+            if (clash()) place(cues.right, turn && rRoom >= 0 ? rRoom : ri, "r", false);
+            if (clash()) place(cues.left, turn && lRoom >= 0 ? lRoom : li, "l", false);
           };
           // Signs: on the dark soil just under the grass line.
           // Each other room counts as one more item just past its exit edge.
           {
-            const items: Array<{ x: number; key: string; rect?: readonly [number, number, number, number] }> =
-              this.signDefs.map((d, i) => ({ x: d.x, key: d.modalId, rect: this.signLabelRects[i] }));
+            const items: Array<{ x: number; key: string; label: string; rect?: readonly [number, number, number, number] }> =
+              this.signDefs.map((d, i) => ({ x: d.x, key: d.modalId, label: d.name, rect: this.signLabelRects[i] }));
             for (const ex of THEMES[this.roomIndex].exits) {
               // On a landscape phone the cue lane runs under the HUD, across
               // the prayer flags: there the exit is cued only while its own
               // signpost's label is out of view (the post names it otherwise).
               const post = this.landscape ? this.exitPosts.find(p => p.side === ex.side) : undefined;
-              const it = { key: `room-${ex.label}`, rect: post?.label };
+              const it = { key: `room-${ex.label}`, label: ex.label, rect: post?.label };
               if (ex.side === "right") items.push({ x: width + 80, ...it });
               else items.unshift({ x: -80, ...it });
             }
-            updateCues(this.edgeCues, items.map(d => d.x), i => items[i].key, this.cueLaneY, items.map(d => d.rect));
+            updateCues(this.edgeCues, items.map(d => d.x), i => items[i].key, this.cueLaneY, items.map(d => d.rect),
+              items.map(d => d.label));
           }
           // Social tiles: every tile whose centre is out of view is named, in
           // world order ("< LinkedIn · GitHub"), at the screen edge on a second
