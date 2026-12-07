@@ -47,6 +47,17 @@ describe("Coconut Toss physics", () => {
     expect(-b.vy / before).toBeLessThan(PHYS.restPeg + 0.05);
   });
 
+  it("nudges a dead-centre hit sideways, so a straight drop does not stall on a column", () => {
+    const w = createWorld();
+    // A column of pegs straight under the launcher, as on boards 1 and 3.
+    for (const y of [150, 220, 290, 360, 430]) w.pegs.push(makePeg({ x: 192, y }));
+    const b = addBall(w, 192, 60, 0, PHYS.launchSpeed);
+    let t = 0;
+    while (b.alive && t < 20) { step(w); t += STEP; }
+    expect(b.alive).toBe(false);
+    expect(t).toBeLessThan(6);
+  });
+
   it("bounces off the side walls", () => {
     const w = createWorld();
     const b = addBall(w, 40, 100, -300, 0);
@@ -69,7 +80,8 @@ describe("Coconut Toss physics", () => {
     const ev = run(w, 1, e => e.type === "hit");
     expect(ev.some(e => e.type === "hit" && e.peg.id === brick.id)).toBe(true);
     expect(b.vy).toBeLessThan(0);
-    expect(Math.abs(b.vx)).toBeLessThan(1);
+    // Straight back up, apart from the small sideways nudge a dead-centre hit gets.
+    expect(Math.abs(b.vx)).toBeLessThanOrEqual(PHYS.nudgeMax);
     // Ball rests above the brick's top face.
     expect(b.y + b.r).toBeLessThanOrEqual(250 - PHYS.brickHH + 1e-6);
 

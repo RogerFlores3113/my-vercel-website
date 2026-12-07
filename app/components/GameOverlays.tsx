@@ -3,9 +3,10 @@
 // React overlays drawn on top of the Phaser game: sign modals, ESC menu, touch controls.
 // Visual styling lives in globals.css under "GAME OVERLAYS" (pixel wood frame,
 // keycap buttons, stone touch buttons) so it matches the pixel art in the scene.
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 import { GITHUB_URL, LINKEDIN_URL, githubRepo } from "@/app/lib/socialLinks";
 import type { PegglePanel, PeggleAction } from "./peggle/PeggleScene";
+import { rasterPixelText, PIXEL_FONT_FALLBACK, TR } from "./pixelText";
 
 // ─── Keyboard handling shared by Modal and EscMenu ─────────────────────────────
 // While an overlay is open it owns the keyboard:
@@ -481,28 +482,69 @@ export function TossBackButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-export function TossPanel({ panel, onAction }: { panel: PegglePanel; onAction: (a: PeggleAction) => void }) {
+// A number drawn the way the board's HUD draws it (hard pixels, dark
+// outline), so 5 never reads as S or 2 as 8 at small sizes. `scale` 1 is one
+// font pixel per two screen pixels, as on the HUD.
+function PixelValue({ text, fill = "#ffe27a", scale }: { text: string; fill?: string; scale: number }) {
+  // Drawn straight into a canvas (not a data-URL background), so the number is
+  // painted in the same frame as the panel instead of after an image decode.
+  const ref = useRef<HTMLCanvasElement>(null);
+  const img = useMemo(() => {
+    if (typeof document === "undefined") return null;
+    const v = getComputedStyle(document.body).getPropertyValue("--font-pixel").trim();
+    return rasterPixelText(v ? `${v}, monospace` : PIXEL_FONT_FALLBACK, text, { fill });
+  }, [text, fill]);
+  useLayoutEffect(() => {
+    const c = ref.current;
+    if (!c || !img) return;
+    c.width = img.canvas.width; c.height = img.canvas.height;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.drawImage(img.canvas, 0, 0);
+  }, [img]);
+  if (!img) return <span>{text}</span>;
+  const px = (n: number) => Math.round(n * TR * scale);
+  return (
+    <canvas
+      ref={ref} role="img" aria-label={text} data-value={text} className="gm-toss-value"
+      style={{ width: px(img.w), height: px(img.h) }}
+    />
+  );
+}
+
+export function TossPanel({ panel, onAction, isTouch }: {
+  panel: PegglePanel; onAction: (a: PeggleAction) => void; isTouch: boolean;
+}) {
   const firstRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { firstRef.current?.focus({ preventScroll: true }); }, [panel]);
   const fmt = (n: number) => n.toLocaleString("en-US");
+  // Values at the HUD's big-number size where there is room, else its small one.
+  const roomy = typeof window !== "undefined" && window.innerWidth > 520 && window.innerHeight > 480;
+  const vs = roomy ? 2 : 1;
   let title: string;
   let body: React.ReactNode = null;
   let rows: Array<[string, string]> = [];
   let buttons: Array<[PeggleAction, string]>;
   if (panel.kind === "intro") {
     title = "Coconut Toss";
-    body = "Aim with your mouse (or drag on a phone) and toss. Light up every orange lantern peg before you run out of shots. Land one in the leaf boat to get it back.";
+    body = isTouch
+      ? "Drag to aim, let go to toss. Light up every orange lantern peg before you run out of shots. Land one in the leaf boat to get it back."
+      : "Aim with your mouse and click to toss. Light up every orange lantern peg before you run out of shots. Land one in the leaf boat to get it back.";
     buttons = [["play", "Play"]];
   } else if (panel.kind === "won") {
     title = panel.last ? "All clear!" : "Board cleared!";
     if (panel.last) body = "You cleared all three boards.";
-    rows = [["Board score", fmt(panel.boardScore)], ["Total score", fmt(panel.total)]];
+    rows = panel.total !== panel.boardScore
+      ? [["Board score", fmt(panel.boardScore)], ["Total score", fmt(panel.total)]]
+      : [["Score", fmt(panel.boardScore)]];
     buttons = panel.last
       ? [["again", "Play again"], ["back", "Back to Lakeshore"]]
-      : [["next", "Next board"], ["back", "Back to Lakeshore"]];
+      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["back", "Back to Lakeshore"]];
   } else {
     title = "Out of coconuts";
-    rows = [["Score", fmt(panel.score)], ["Lanterns left", String(panel.left)]];
+    body = panel.left === 1 ? "So close! Just 1 lantern to go." : `${panel.left} lanterns left`;
+    rows = [["Score", fmt(panel.score)]];
     buttons = [["retry", "Try again"], ["back", "Back to Lakeshore"]];
   }
   return (
@@ -515,7 +557,7 @@ export function TossPanel({ panel, onAction }: { panel: PegglePanel; onAction: (
         {rows.length > 0 && (
           <dl className="gm-toss-rows">
             {rows.map(([k, v]) => (
-              <div key={k} className="gm-toss-row"><dt>{k}</dt><dd>{v}</dd></div>
+              <div key={k} className="gm-toss-row"><dt>{k}</dt><dd><PixelValue text={v} scale={vs} /></dd></div>
             ))}
           </dl>
         )}

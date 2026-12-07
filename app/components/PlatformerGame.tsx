@@ -2315,6 +2315,7 @@ export function PlatformerGame() {
       {tossPanel && (
         <TossPanel
           panel={tossPanel}
+          isTouch={isTouch}
           onAction={(action) => window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action } }))}
         />
       )}

@@ -1249,11 +1249,16 @@ a {
   top: calc(12px + env(safe-area-inset-top, 0px));
   left: 12px;
   z-index: 60;
-  height: 46px;
+  height: 48px;
   padding: 0 14px 2px 14px;
   font-size: 16px;
   white-space: nowrap;
   touch-action: manipulation;
+}
+
+/* Big screens: the board is drawn larger, so the button grows with it. */
+@media (min-width: 1700px) and (min-height: 1000px) {
+  .gm-toss-back { height: 56px; padding: 0 18px 2px 18px; font-size: 22px; }
 }
 
 /* Panels over the board: lighter than the sign modals, so the board shows. */
@@ -1265,20 +1270,36 @@ a {
   background: rgba(10, 12, 9, 0.3);
 }
 
-/* Toss panels use the full 3x plank (2x under 520px): their titles are
-   longer than "Paused". */
-.gm-toss-banner {
+/* Toss panels: wider than the pause menu, with a wider plank
+   (banner-wide.png, 128x48: the same plank with more wood between the
+   ropes), so the longer titles keep clear of the nails. 3x on desktop. */
+.gm-toss.gm-menu {
+  width: min(480px, 100%);
+}
+
+.gm-banner.gm-toss-banner {
+  width: 384px;
+  height: 144px;
   margin: -30px auto 6px;
+  background-image: url(/game/ui/banner-wide.png);
+  background-size: 384px 144px;
 }
 
 .gm-toss .gm-title {
-  max-width: 212px;
+  max-width: 280px;
   font-size: 22px;
 }
 
+/* 2x plank (256x96) on small screens. */
 @media (max-width: 520px) {
-  .gm-banner.gm-toss-banner { margin: -22px auto 8px; }
-  .gm-toss .gm-title { max-width: 150px; font-size: 17px; }
+  .gm-banner.gm-toss-banner {
+    width: 256px;
+    height: 96px;
+    padding-top: 42px;
+    margin: -22px auto 8px;
+    background-size: 256px 96px;
+  }
+  .gm-toss .gm-title { max-width: 196px; font-size: 22px; }
 }
 
 .gm-toss-body {
@@ -1299,25 +1320,32 @@ a {
 
 .gm-toss-row {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   padding: 4px 0;
 }
 
 .gm-toss-row dt { color: #cbbf9a; }
-.gm-toss-row dd { margin: 0; color: #ffe27a; }
+.gm-toss-row dd { margin: 0; display: flex; }
+
+/* Panel values: a hard-pixel text image (the HUD's own number style). */
+.gm-toss-value {
+  display: block;
+  image-rendering: pixelated;
+}
 
 /* Short landscape phones: the 2x plank and tighter text so the toss panels
    fit in about 390px of height. */
 @media (max-height: 480px) {
   .gm-banner.gm-toss-banner {
-    width: 192px;
+    width: 256px;
     height: 96px;
     padding-top: 42px;
-    background-size: 192px 96px;
+    background-size: 256px 96px;
     margin: -22px auto 2px;
   }
-  .gm-toss .gm-title { max-width: 150px; font-size: 17px; }
+  .gm-toss .gm-title { max-width: 196px; font-size: 22px; }
   .gm-toss-body { margin: 4px 4px 10px; font-size: 14px; line-height: 1.35; }
   .gm-toss-rows { margin-bottom: 10px; font-size: 16px; }
   .gm-toss-row { padding: 2px 0; }

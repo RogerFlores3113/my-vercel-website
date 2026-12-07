@@ -82,6 +82,12 @@ export function brickArch(cx: number, cy: number, r: number, a0: number, a1: num
   });
 }
 
+/** Tilt the flat brick at the top of an arch, so a ball can't come to rest on it. */
+export function tiltApex(pegs: PegDef[], by = 0.14): PegDef[] {
+  return pegs.map(p => (p.shape === "brick" && Math.abs(Math.sin(p.angle ?? 0)) < 0.02
+    ? { ...p, angle: Math.round(((p.angle ?? 0) + by) * 1000) / 1000 } : p));
+}
+
 /** The same pegs reflected about the board's vertical centre line. */
 export function mirror(pegs: PegDef[]): PegDef[] {
   return pegs.map(p => ({ ...p, x: 384 - p.x, angle: p.angle !== undefined ? -p.angle : undefined }));
@@ -98,7 +104,7 @@ const grove: LevelDef = {
   board: "grove",
   orangeCount: 20,
   shots: 12,
-  boatSpeed: 70,
+  boatSpeed: 95,
   rings: [],
   pegs: [
     ...arc(192, 20, 128, 40, 140, 8),                 // a wide smile under the launcher
@@ -119,12 +125,12 @@ const temple: LevelDef = {
   board: "temple",
   orangeCount: 25,
   shots: 10,
-  boatSpeed: 85,
+  boatSpeed: 110,
   rings: [],
   pegs: [
     ...arc(192, -40, 160, 58, 122, 6),                  // clouds over the temple
-    ...brickArch(192, 262, 120, 237.5, 302.5, 5),           // upper roof
-    ...brickArch(192, 404, 196, 240, 300, 7),           // lower roof
+    ...tiltApex(brickArch(192, 262, 120, 237.5, 302.5, 5)),  // upper roof
+    ...tiltApex(brickArch(192, 404, 196, 240, 300, 7), -0.14), // lower roof
     ...line(132, 256, 132, 376, 5),                     // pillars
     ...line(252, 256, 252, 376, 5),
     ...arc(192, 330, 32, 210, 330, 4),                  // the bell between them
@@ -150,7 +156,7 @@ const lanterns: LevelDef = {
   board: "lanterns",
   orangeCount: 25,
   shots: 10,
-  boatSpeed: 95,
+  boatSpeed: 125,
   rings: LANTERN_RINGS,
   pegs: [
     ...arc(192, -150, 280, 62, 118, 9),                // the high string

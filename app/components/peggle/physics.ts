@@ -29,6 +29,12 @@ export const PHYS = {
   stuckDist: 12,
   /** ... within this many seconds. */
   stuckTime: 1.5,
+  /** Sideways nudge (units/s) for a contact that leaves less than nudgeBelow
+   *  tangential speed while closing faster than nudgeMinClosing. */
+  nudgeBelow: 5,
+  nudgeMinClosing: 20,
+  nudgeMin: 10,
+  nudgeMax: 20,
 } as const;
 
 export type Ball = {
@@ -186,7 +192,14 @@ function resolve(b: Ball, nx: number, ny: number, pen: number, ovx: number, ovy:
   const rvx = b.vx - ovx, rvy = b.vy - ovy;
   const vn = rvx * nx + rvy * ny;
   if (vn >= 0) return 0;
-  const tx = rvx - vn * nx, ty = rvy - vn * ny;
+  let tx = rvx - vn * nx, ty = rvy - vn * ny;
+  // A dead-centre hit leaves no sideways speed, and the ball would bounce
+  // straight up and down on a column of pegs: give it a small sideways nudge.
+  if (-vn > PHYS.nudgeMinClosing && tx * tx + ty * ty < PHYS.nudgeBelow * PHYS.nudgeBelow) {
+    const kick = (Math.random() < 0.5 ? -1 : 1) * (PHYS.nudgeMin + Math.random() * (PHYS.nudgeMax - PHYS.nudgeMin));
+    tx += -ny * kick;
+    ty += nx * kick;
+  }
   b.vx = ovx + tx * keep - vn * e * nx;
   b.vy = ovy + ty * keep - vn * e * ny;
   return -vn;

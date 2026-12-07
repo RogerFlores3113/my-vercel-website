@@ -25,7 +25,7 @@ export const COCONUT_TOSS_KEY = "coconut-toss";
 /** Panels the scene asks React to show (window event "peggle-panel"). */
 export type PegglePanel =
   | { kind: "intro" }
-  | { kind: "won"; board: string; boardScore: number; total: number; last: boolean }
+  | { kind: "won"; board: string; boardScore: number; total: number; last: boolean; nextBoard?: string }
   | { kind: "lost"; score: number; left: number };
 /** What the panels and the back button send back (window event "peggle-action"). */
 export type PeggleAction = "play" | "next" | "retry" | "again" | "back";
@@ -41,15 +41,38 @@ export type PeggleDeps = {
 
 const G = "/game/peggle";
 const SEEN_KEY = "rflor-coconut-toss-seen";
-const PIVOT = { x: 192, y: 22 };          // barrel pivot (board space)
-const MUZZLE = 24;                         // ball spawn distance from the pivot
+/** Where the run stands ({ level, total }), so leaving and coming back resumes it. */
+const PROGRESS_KEY = "rflor-coconut-toss-progress";
+const PIVOT = { x: 192, y: 44 };          // barrel pivot (board space), just under the panda's chin
+const MUZZLE = 28;                         // ball spawn distance from the pivot
+const PANDA_Y = 50;                        // the seated panda's feet (board space)
+const LAUNCH_H = 92;                       // board rows the launcher camera keeps in view
 const AIM_MAX = 85;
 const POT_VALUES = [10000, 25000, 100000, 25000, 10000];
-const FREE_BALL_SCORE = 25000;
+const FREE_BALL_SCORE = 5000;
 const SHOT_BONUS = 10000;
 const PEG_POINTS = { blue: 10, orange: 100, purple: 500, green: 10 } as const;
 // Panda frames: 68 x 68 source, columns >= 57 only hold wrapped tail pixels.
 const PANDA_W = 60, PANDA_H = 68, PANDA_SRC_W = 57;
+/** Ink centre column and feet row of the seated frames. */
+const PANDA_CX = 34, PANDA_FEET = 44;
+const DESKTOP_HINT = "Mouse to aim · Click to toss · ESC pause";
+const TOUCH_HINT = "Drag to aim, let go to toss";
+
+/** True on phones and tablets (the same test the rooms use). */
+const isTouchLike = () =>
+  window.matchMedia?.("(pointer: coarse)").matches || "ontouchstart" in window || window.innerWidth <= 820;
+
+function readProgress(): { level: number; total: number } | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(PROGRESS_KEY) ?? "null");
+    if (v && Number.isFinite(v.level) && Number.isFinite(v.total)) return { level: v.level, total: v.total };
+  } catch { /* private mode or bad JSON */ }
+  return null;
+}
+function saveProgress(level: number, total: number) {
+  try { sessionStorage.setItem(PROGRESS_KEY, JSON.stringify({ level, total })); } catch { /* private mode */ }
+}
 
 type PegKind = "blue" | "orange" | "green" | "purple";
 type PegObj = {
@@ -61,15 +84,23 @@ type PegObj = {
   litOrder: number;
   img: PhaserNS.GameObjects.Image;
   glow: PhaserNS.GameObjects.Image | null;   // bricks: additive overlay when lit
+  halo: PhaserNS.GameObjects.Image | null;   // soft light under a lit peg
 };
 type State = "intro" | "aim" | "flight" | "popping" | "bonus" | "done";
 type Layout = {
   W: number; H: number; k: number;
   bx: number; by: number; bw: number; bh: number;
   mode: "wide" | "narrow";
+  /** HUD text scale (1 = one font pixel per two screen px) and the big-number scale. */
+  ts: number; big: number;
 };
 
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
+/** Blend two 0xRRGGBB colours (t = 0 gives a, 1 gives b). */
+const mixColor = (a: number, b: number, t: number) => {
+  const ch = (s: number) => Math.round(((a >> s) & 255) * (1 - t) + ((b >> s) & 255) * t) << s;
+  return ch(16) | ch(8) | ch(0);
+};
 
 export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
   const ZONE_COLORS: Record<number, number> = { 1: 0xd9772b, 2: 0xf0a531, 3: 0xf3d54a, 5: 0x8fd14f, 10: 0xd27cf2 };
@@ -111,8 +142,17 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private bgLayer!: PhaserNS.GameObjects.Layer;
     private boardLayer!: PhaserNS.GameObjects.Layer;
     private uiLayer!: PhaserNS.GameObjects.Layer;
+    /** The panda and barrel: drawn by their own camera, so a zoomed board never pushes them out of view. */
+    private launchLayer!: PhaserNS.GameObjects.Layer;
     private boardCam!: PhaserNS.Cameras.Scene2D.Camera;
+    private launchCam!: PhaserNS.Cameras.Scene2D.Camera;
     private uiCam!: PhaserNS.Cameras.Scene2D.Camera;
+    private ballHalos = new Map<number, PhaserNS.GameObjects.Image>();
+    private dim: PhaserNS.GameObjects.Rectangle | null = null;
+    private potAppear = 0;
+    private touchUi = false;
+    /** The score text the HUD shows right now (checked against the panels by the capture script). */
+    private hudScore = "";
     private backdrop: PhaserNS.GameObjects.Image | null = null;
     private frame!: PhaserNS.GameObjects.Graphics;
     private guide!: PhaserNS.GameObjects.Graphics;
@@ -120,6 +160,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private panda!: PhaserNS.GameObjects.Sprite;
     private barrel!: PhaserNS.GameObjects.Image;
     private loaded!: PhaserNS.GameObjects.Image;
+    private paws!: PhaserNS.GameObjects.Image;
     private boatImg: PhaserNS.GameObjects.Image | null = null;
     private potGfx: PhaserNS.GameObjects.Graphics | null = null;
     private potLabels: PhaserNS.GameObjects.Image[] = [];
@@ -131,12 +172,17 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       meter?: PhaserNS.GameObjects.Graphics; meterRect?: [number, number, number, number];
       tube?: { x: number; y: number; s: number; imgs: PhaserNS.GameObjects.Image[] };
       shotIcon?: PhaserNS.GameObjects.Image;
-      scoreScale: number;
-    } = { scoreScale: 1 };
+      next?: PhaserNS.GameObjects.Image;
+      /** Side-column HUD (hidden under a panel on short landscape screens). */
+      side: PhaserNS.GameObjects.GameObject[];
+      hint?: PhaserNS.GameObjects.Image;
+    } = { side: [] };
     private hudDirty = true;
     private hudAt = 0;
     private textMeta = new Map<string, { w: number; h: number; capMid: number }>();
     private textSeq = 0;
+    /** What each live HUD field shows (key -> text), to skip redraws. */
+    private hudText = new Map<string, string>();
     private keys!: {
       left: PhaserNS.Input.Keyboard.Key; right: PhaserNS.Input.Keyboard.Key;
       a: PhaserNS.Input.Keyboard.Key; d: PhaserNS.Input.Keyboard.Key;
@@ -150,8 +196,11 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     }
 
     init(data: { level?: number; total?: number; skipIntro?: boolean }) {
-      this.levelIndex = Math.max(0, Math.min(LEVELS.length - 1, data?.level ?? 0));
-      this.runTotal = data?.total ?? 0;
+      // Entered from the lakeshore (no level given): resume the run where it
+      // stood, at the start of that board.
+      const saved = data?.level === undefined ? readProgress() : null;
+      this.levelIndex = Math.max(0, Math.min(LEVELS.length - 1, data?.level ?? saved?.level ?? 0));
+      this.runTotal = data?.total ?? saved?.total ?? 0;
       this.skipIntro = Boolean(data?.skipIntro) || data?.level !== undefined;
       this.level = LEVELS[this.levelIndex];
       this.acc = 0;
@@ -161,7 +210,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.queue = [];
       this.regularShots = 0;
       this.ballImgs = new Map();
-      this.aimDeg = 0;
+      // A few degrees off centre: straight down is a dull first shot.
+      this.aimDeg = (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 3);
       this.score = 0;
       this.shotScore = 0;
       this.orangesHit = 0;
@@ -181,8 +231,15 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.potLabels = [];
       this.potFlash = [0, 0, 0, 0, 0];
       this.hud = [];
-      this.hudDyn = { scoreScale: 1 };
+      this.hudDyn = { side: [] };
       this.hudDirty = true;
+      this.ballHalos = new Map();
+      this.dim = null;
+      this.potAppear = 0;
+      this.hudScore = "";
+      this.dbgHoldZoom = false;
+      this.dbgHeld = false;
+      this.hudText = new Map();
     }
 
     preload() {
@@ -203,6 +260,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       img("pg-glow", `${G}/fx/glow.png`);
       img("pg-catch", `${G}/fx/catch.png`);
       for (const u of ["launcher", "boat", "tube", "star", "trophy"]) img(`pg-${u}`, `${G}/ui/${u}.png`);
+      img("pg-panel-wood", "/game/ui/panel-wood.png");
       // Items: a file that is not there yet falls back to the coconut.
       for (const it of ALL_ITEMS) img(`pg-item-${it.key}`, it.file);
       // The homepage panda's seated frames (raw; cropped in create()).
@@ -269,6 +327,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private showPanel(p: PegglePanel | null) {
       this.panelOpen = p;
       this.emit("peggle-panel", p);
+      this.applyHudVisibility();
     }
 
     // ── Build ───────────────────────────────────────────────────────────────
@@ -282,6 +341,59 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           if (!ct) continue;
           ct.context.imageSmoothingEnabled = false;
           ct.context.drawImage(src, 0, 0, PANDA_SRC_W, PANDA_H, 0, 0, PANDA_SRC_W, PANDA_H);
+          ct.refresh();
+        }
+      }
+      // Flying items get a one-pixel dark outline, so a brown coconut still
+      // reads against the dark trunks (a soft light halo goes under it too).
+      for (const it of ALL_ITEMS) {
+        const base = this.itemTex(it), key = `${base}-ol`;
+        if (this.textures.exists(key)) continue;
+        const src = this.textures.get(base).getSourceImage() as HTMLImageElement;
+        const w = src.width + 2, h = src.height + 2;
+        const ct = this.textures.createCanvas(key, w, h);
+        if (!ct) continue;
+        const c = ct.context;
+        c.imageSmoothingEnabled = false;
+        c.drawImage(src, 1, 1);
+        const d = c.getImageData(0, 0, w, h);
+        const a = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : d.data[(y * w + x) * 4 + 3]);
+        const out = c.createImageData(w, h);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          if (a(x, y) > 0) { for (let k = 0; k < 4; k++) out.data[i + k] = d.data[i + k]; continue; }
+          if (a(x - 1, y) > 96 || a(x + 1, y) > 96 || a(x, y - 1) > 96 || a(x, y + 1) > 96) {
+            out.data[i] = 0x1a; out.data[i + 1] = 0x12; out.data[i + 2] = 0x0c; out.data[i + 3] = 235;
+          }
+        }
+        c.putImageData(out, 0, 0);
+        ct.refresh();
+      }
+      // A soft round light (white, stepped alpha): halos and the panda's backing, tinted.
+      if (!this.textures.exists("pg-soft")) {
+        const ct = this.textures.createCanvas("pg-soft", 32, 32);
+        if (ct) {
+          const c = ct.context;
+          for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+            const r = Math.hypot(x + 0.5 - 16, y + 0.5 - 16);
+            const a = r <= 6 ? 1 : r <= 10 ? 0.62 : r <= 13 ? 0.34 : r <= 16 ? 0.14 : 0;
+            if (a) { c.fillStyle = `rgba(255,255,255,${a})`; c.fillRect(x, y, 1, 1); }
+          }
+          ct.refresh();
+        }
+      }
+      // The panda's paws, gripping the top of the barrel (turns with it).
+      if (!this.textures.exists("pg-paws")) {
+        const ct = this.textures.createCanvas("pg-paws", 24, 6);
+        if (ct) {
+          const c = ct.context;
+          const paw = (x: number) => {
+            c.fillStyle = "#1e120b"; c.fillRect(x, 0, 5, 5); c.clearRect(x, 0, 1, 1); c.clearRect(x + 4, 0, 1, 1);
+            c.clearRect(x, 4, 1, 1); c.clearRect(x + 4, 4, 1, 1);
+            c.fillStyle = "#4a2a1a"; c.fillRect(x + 1, 1, 3, 3);
+            c.fillStyle = "#6b3f24"; c.fillRect(x + 1, 1, 2, 1);
+          };
+          paw(2); paw(17);
           ct.refresh();
         }
       }
@@ -300,17 +412,22 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     create() {
       this.buildPandaTextures();
+      this.touchUi = isTouchLike();
       this.bgLayer = this.add.layer();
       this.boardLayer = this.add.layer();
+      this.launchLayer = this.add.layer();
       this.uiLayer = this.add.layer();
       const main = this.cameras.main;
+      // Drawn in this order: backdrop, board, launcher, HUD.
       this.boardCam = this.cameras.add(0, 0, 10, 10, false, "board");
+      this.launchCam = this.cameras.add(0, 0, 10, 10, false, "launcher");
       this.uiCam = this.cameras.add(0, 0, this.scale.width, this.scale.height, false, "ui");
-      main.ignore([this.boardLayer, this.uiLayer]);
-      this.boardCam.ignore([this.bgLayer, this.uiLayer]);
-      this.uiCam.ignore([this.bgLayer, this.boardLayer]);
+      main.ignore([this.boardLayer, this.launchLayer, this.uiLayer]);
+      this.boardCam.ignore([this.bgLayer, this.launchLayer, this.uiLayer]);
+      this.launchCam.ignore([this.bgLayer, this.boardLayer, this.uiLayer]);
+      this.uiCam.ignore([this.bgLayer, this.boardLayer, this.launchLayer]);
       main.setBackgroundColor("#10140f");
-      for (const c of [main, this.boardCam, this.uiCam]) c.setRoundPixels(true);
+      for (const c of [main, this.boardCam, this.launchCam, this.uiCam]) c.setRoundPixels(true);
 
       const boardKey = `pg-board-${this.level.board}`;
       this.toBoard(this.add.image(0, 0, boardKey).setOrigin(0, 0).setDepth(0));
@@ -322,13 +439,18 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
       // Boat.
       this.boatImg = this.toBoard(this.add.image(0, 0, "pg-boat").setDepth(12));
-      // Launcher: the seated panda and the barrel in front of it.
-      this.panda = this.toBoard(this.add.sprite(PIVOT.x, 36, "pg-pd-sit-0")
-        .setOrigin(28.5 / PANDA_W, 45 / PANDA_H).setDepth(30));
+      // Launcher: the seated panda (face and paws in view) over a soft dark
+      // backing, so busy board art (the temple moon) never sits right behind
+      // it; the barrel hangs from just under its chin.
+      const toLaunch = <T extends PhaserNS.GameObjects.GameObject>(o: T): T => { this.launchLayer.add(o); return o; };
+      toLaunch(this.add.image(PIVOT.x, PANDA_Y - 14, "pg-soft").setTint(0x0a0806).setAlpha(this.levelIndex === 1 ? 0.78 : 0.5).setScale(1.75).setDepth(29));
+      this.panda = toLaunch(this.add.sprite(PIVOT.x, PANDA_Y, "pg-pd-sit-0")
+        .setOrigin(PANDA_CX / PANDA_W, PANDA_FEET / PANDA_H).setDepth(30));
       this.panda.play("pg-sit");
-      this.barrel = this.toBoard(this.add.image(PIVOT.x, PIVOT.y, "pg-launcher")
-        .setOrigin(14 / 32, 12 / 48).setDepth(32));
-      this.loaded = this.toBoard(this.add.image(0, 0, this.itemTex(FALLBACK_ITEM)).setDepth(33));
+      this.barrel = toLaunch(this.add.image(PIVOT.x, PIVOT.y, "pg-launcher")
+        .setOrigin(16 / 32, 10 / 48).setDepth(32));
+      this.loaded = toLaunch(this.add.image(0, 0, this.itemTex(FALLBACK_ITEM)).setDepth(33));
+      this.paws = toLaunch(this.add.image(PIVOT.x, PIVOT.y, "pg-paws").setOrigin(0.5, 0).setDepth(34));
       this.guide = this.toBoard(this.add.graphics().setDepth(16));
       this.ghost = this.toBoard(this.add.image(0, 0, this.itemTex(FALLBACK_ITEM)).setAlpha(0.45).setDepth(16).setVisible(false));
 
@@ -336,6 +458,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       for (let i = 0; i < this.level.shots; i++) this.queue.push(itemForShot(i));
       this.regularShots = this.level.shots;
       this.choosePurple();
+      saveProgress(this.levelIndex, this.runTotal);
 
       this.setupInput();
       this.layout();
@@ -402,7 +525,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           glow = this.toBoard(this.add.image(phys.x, phys.y, `pg-brick-${kind}`)
             .setRotation(phys.angle).setDepth(10.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0).setVisible(false));
         }
-        const o: PegObj = { phys, kind, lit: false, popped: false, points: 0, litOrder: 0, img, glow };
+        const o: PegObj = { phys, kind, lit: false, popped: false, points: 0, litOrder: 0, img, glow, halo: null };
         this.pegs.push(o);
         this.pegById.set(phys.id, o);
       });
@@ -435,6 +558,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         if (o.popped) continue;
         o.img.setPosition(o.phys.x, o.phys.y);
         o.glow?.setPosition(o.phys.x, o.phys.y);
+        o.halo?.setPosition(o.phys.x, o.phys.y);
       }
     }
 
@@ -453,20 +577,19 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       // Wide: HUD columns either side of the board.
       const M = 12, COL = 150;
       const kW = Math.min((H - 2 * M) / BOARD_H, (W - 2 * COL) / BOARD_W);
-      // Narrow: the back/pause row, then a strip, then the board.
-      const TOP = 64, STRIP = 46;
-      const kN = Math.min(W / BOARD_W, (H - TOP - STRIP - 8) / BOARD_H);
+      // Narrow: the back/pause row, the strip right under it, the board, then
+      // the board name and a hint in what is left below.
+      const TOP = 66, STRIP = 48, BOTTOM = 52;
+      const kN = Math.min(W / BOARD_W, (H - TOP - STRIP - BOTTOM) / BOARD_H);
       const mode: Layout["mode"] = kW > 0 && kW >= kN * 0.9 ? "wide" : "narrow";
       const k = Math.max(0.3, fit(mode === "wide" ? kW : kN));
       const bw = Math.round(BOARD_W * k), bh = Math.round(BOARD_H * k);
       const bx = Math.round((W - bw) / 2);
-      let by: number;
-      if (mode === "wide") by = Math.round((H - bh) / 2);
-      else {
-        const free = H - TOP;
-        by = Math.round(TOP + STRIP + Math.max(0, (free - STRIP - bh) / 2));
-      }
-      return { W, H, k, bx, by, bw, bh, mode };
+      const by = mode === "wide" ? Math.round((H - bh) / 2) : TOP + STRIP;
+      // HUD text grows with the board: 1 = one font pixel per two screen px.
+      const ts = k >= 1.95 ? 1.5 : 1;
+      const big = mode === "wide" ? (H < 560 ? 1.5 : ts * 2) : 1;
+      return { W, H, k, bx, by, bw, bh, mode, ts, big };
     }
 
     private layout() {
@@ -476,33 +599,53 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       main.setViewport(0, 0, L.W, L.H);
       this.uiCam.setViewport(0, 0, L.W, L.H);
       this.boardCam.setViewport(L.bx, L.by, L.bw, L.bh);
+      // The launcher's camera: the top rows of the board at scale k, never zoomed.
+      const lh = Math.min(L.bh, Math.round(LAUNCH_H * L.k));
+      this.launchCam.setViewport(L.bx, L.by, L.bw, lh).setZoom(L.k);
+      this.launchCam.centerOn(BOARD_W / 2, lh / L.k / 2);
       this.applyBoardCam();
       // Backdrop: the board art covering the screen, darkened.
       if (this.backdrop) {
         const s = Math.max(L.W / BOARD_W, L.H / BOARD_H);
         this.backdrop.setScale(s).setPosition(L.W / 2, L.H / 2);
       }
-      // A thin bamboo frame around the board.
-      const f = this.frame;
-      f.clear();
-      const { bx, by, bw, bh } = L;
-      // A ring `t` px thick, `d` px outside the board.
-      const ring = (d: number, t: number, col: number) => {
-        f.fillStyle(col, 1);
-        f.fillRect(bx - d, by - d, bw + 2 * d, t);
-        f.fillRect(bx - d, by + bh + d - t, bw + 2 * d, t);
-        f.fillRect(bx - d, by - d + t, t, bh + 2 * d - 2 * t);
-        f.fillRect(bx + bw + d - t, by - d + t, t, bh + 2 * d - 2 * t);
-      };
-      ring(5, 1, 0x1a1e10);
-      ring(4, 3, 0x8e9a45);
-      ring(4, 1, 0xc4c76d);
-      ring(1, 1, 0x1a1e10);
-      // Bamboo nodes along the long sides.
-      f.fillStyle(0x4c5624, 1);
-      for (let y = by + 40; y < by + bh - 20; y += 90) { f.fillRect(bx - 4, y, 3, 2); f.fillRect(bx + bw + 1, y, 3, 2); }
+      this.drawFrame();
       this.buildHud();
       this.layoutPots();
+    }
+
+    /** A bamboo frame around the board, a few art pixels thick, toned to the board. */
+    private drawFrame() {
+      const L = this.L, f = this.frame;
+      f.clear();
+      const { bx, by, bw, bh } = L;
+      const [body, hi, node] = ({
+        grove: [0x8e9a45, 0xc4c76d, 0x4c5624],
+        temple: [0x66704a, 0x9da47a, 0x383f26],
+        lanterns: [0x56603a, 0x8c9562, 0x2e3420],
+      } as const)[this.level.board];
+      const t = Math.max(4, Math.round(3.5 * L.k));
+      // A ring `th` px thick whose outer edge is `d` px outside the board.
+      const ring = (d: number, th: number, col: number) => {
+        f.fillStyle(col, 1);
+        f.fillRect(bx - d, by - d, bw + 2 * d, th);
+        f.fillRect(bx - d, by + bh + d - th, bw + 2 * d, th);
+        f.fillRect(bx - d, by - d + th, th, bh + 2 * d - 2 * th);
+        f.fillRect(bx + bw + d - th, by - d + th, th, bh + 2 * d - 2 * th);
+      };
+      ring(t + 1, 1, 0x141a0c);
+      ring(t, t, body);
+      ring(t - 1, Math.max(1, Math.round(L.k * 0.7)), hi);
+      ring(1, 1, 0x141a0c);
+      // Bamboo nodes across the frame.
+      const step = Math.round(72 * L.k), nh = Math.max(2, Math.round(1.5 * L.k));
+      f.fillStyle(node, 1);
+      for (let y = by + Math.round(step / 2); y < by + bh - nh; y += step) {
+        f.fillRect(bx - t, y, t - 1, nh); f.fillRect(bx + bw + 1, y, t - 1, nh);
+      }
+      for (let x = bx + Math.round(step / 2); x < bx + bw - nh; x += step) {
+        f.fillRect(x, by - t, nh, t - 1); f.fillRect(x, by + bh + 1, nh, t - 1);
+      }
     }
 
     private applyBoardCam() {
@@ -521,73 +664,165 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
     private clearHud() {
       for (const o of this.hud) o.destroy();
       this.hud = [];
-      this.hudDyn = { scoreScale: 1 };
+      this.hudDyn = { side: [] };
+      this.hudText.clear();
     }
 
     private keepHud<T extends PhaserNS.GameObjects.GameObject>(o: T): T { this.hud.push(o); return o; }
 
+    /** Lines of a "a · b · c" hint that fit `maxW` screen px, broken only at the dots. */
+    private breakAtDots(text: string, maxW: number, scale: number) {
+      const parts = text.split(" · ");
+      const lines: string[] = [];
+      for (const p of parts) {
+        const cur = lines[lines.length - 1];
+        if (cur !== undefined && this.textW(`${cur} · ${p}`, scale) + 12 * scale <= maxW) lines[lines.length - 1] = `${cur} · ${p}`;
+        else lines.push(p);
+      }
+      return lines.join("\n");
+    }
+
+    /** Width on screen of a line of HUD text at `scale`. */
+    private textW(s: string, scale: number) { return this.textTex(s).w * 2 * scale; }
+
+    /**
+     * The homepage's wood panel (panel-wood.png, a 9-slice with 24 px corners
+     * and a 17 px rail) as one canvas texture `aw` x `ah` art px.
+     */
+    private woodPanelTex(aw: number, ah: number): string {
+      const key = `pg-wood-${aw}x${ah}`;
+      if (this.textures.exists(key)) return key;
+      const src = this.textures.get("pg-panel-wood").getSourceImage() as HTMLImageElement;
+      const ct = this.textures.createCanvas(key, aw, ah)!;
+      const c = ct.context;
+      c.imageSmoothingEnabled = false;
+      const C = 24, S = 96, M = S - 2 * C;
+      // Centre (flat green), then edges tiled, then corners.
+      c.fillStyle = "#334a33";
+      c.fillRect(8, 8, aw - 16, ah - 16);
+      for (let x = C; x < aw - C; x += M) {
+        const w = Math.min(M, aw - C - x);
+        c.drawImage(src, C, 0, w, C, x, 0, w, C);
+        c.drawImage(src, C, S - C, w, C, x, ah - C, w, C);
+      }
+      for (let y = C; y < ah - C; y += M) {
+        const h = Math.min(M, ah - C - y);
+        c.drawImage(src, 0, C, C, h, 0, y, C, h);
+        c.drawImage(src, S - C, C, C, h, aw - C, y, C, h);
+      }
+      c.drawImage(src, 0, 0, C, C, 0, 0, C, C);
+      c.drawImage(src, S - C, 0, C, C, aw - C, 0, C, C);
+      c.drawImage(src, 0, S - C, C, C, 0, ah - C, C, C);
+      c.drawImage(src, S - C, S - C, C, C, aw - C, ah - C, C, C);
+      ct.refresh();
+      return key;
+    }
+
     private buildHud() {
       this.clearHud();
-      const L = this.L;
-      const plate = (x: number, y: number, w: number, h: number) => {
-        const g = this.keepHud(this.toUi(this.add.graphics().setDepth(2)));
-        g.fillStyle(0x140e0a, 0.72).fillRect(x + 2, y, w - 4, h).fillRect(x, y + 2, w, h - 4);
-        g.fillStyle(0x140e0a, 0.9).fillRect(x + 2, y, w - 4, 2).fillRect(x + 2, y + h - 2, w - 4, 2)
-          .fillRect(x, y + 2, 2, h - 4).fillRect(x + w - 2, y + 2, 2, h - 4);
-        return g;
-      };
+      const L = this.L, k = L.k, ts = L.ts, big = L.big;
+      const capH = (sc: number) => 14 * sc;     // cap height on screen of a line at scale sc
+      const side = <T extends PhaserNS.GameObjects.GameObject>(o: T): T => { this.hudDyn.side.push(o); return this.keepHud(o); };
+      const boardName = `${this.level.name} ${this.levelIndex + 1}/${LEVELS.length}`;
       if (L.mode === "wide") {
-        const colW = L.bx;
-        const short = L.H < 560;
-        // Left: the shots tube.
-        const ts = L.k;
-        const tubeH = 256 * ts, tubeW = 64 * ts;
-        const tx = Math.round(colW / 2 - tubeW / 2);
-        const ty = Math.round(Math.max(70, (L.H - tubeH) / 2));
-        this.keepHud(this.toUi(this.add.image(tx, ty, "pg-tube").setOrigin(0, 0).setScale(ts).setDepth(3)));
-        this.hudDyn.tube = { x: tx, y: ty, s: ts, imgs: [] };
-        this.keepHud(this.uiText(tx + tubeW + 6, ty + (36 + 8) * ts, "< Next", 1, {}, [0, 0.5]).setDepth(4));
-        this.hudDyn.shots = this.keepHud(this.uiText(tx + tubeW / 2, ty + tubeH + 14, "", 1, { key: "pg-hud-shots" }, [0.5, 0.5]).setDepth(4));
-        // Right: score, multiplier, lantern meter, board name.
-        const rx = L.bx + L.bw, cw = Math.min(L.W - rx - 24, 240);
-        const cx = Math.round(rx + (L.W - rx) / 2);
-        const s2 = short ? 1 : 2;
-        this.hudDyn.scoreScale = s2;
-        const lineH = 22;
-        const blockH = (short ? 4 : 6) * lineH + (s2 === 2 ? 2 * lineH : 0);
-        let y = Math.round(Math.max(16, L.H / 2 - blockH / 2));
-        const px = Math.round(cx - cw / 2);
-        plate(px, y - 10, cw, blockH + 20);
-        this.keepHud(this.uiText(cx, y + 6, "Score", 1, { fill: "#cbbf9a" }).setDepth(4));
-        y += lineH + (s2 === 2 ? 12 : 0);
-        this.hudDyn.score = this.keepHud(this.uiText(cx, y + 4, "0", s2, { key: "pg-hud-score" }).setDepth(4));
-        y += lineH + (s2 === 2 ? 14 : 0);
-        this.hudDyn.mult = this.keepHud(this.uiText(cx, y + 6, "x1", s2, { key: "pg-hud-mult" }).setDepth(4));
-        y += lineH + (s2 === 2 ? 10 : 0);
-        const mw = Math.min(cw - 24, 25 * 8);
-        this.hudDyn.meterRect = [Math.round(cx - mw / 2), y, mw, short ? 8 : 10];
-        this.hudDyn.meter = this.keepHud(this.toUi(this.add.graphics().setDepth(4)));
-        y += lineH;
-        this.hudDyn.left = this.keepHud(this.uiText(cx, y + 6, "", 1, { key: "pg-hud-left" }).setDepth(4));
-        y += lineH;
-        this.keepHud(this.uiText(cx, y + 6, `${this.level.name} ${this.levelIndex + 1}/${LEVELS.length}`, 1, { fill: "#cbbf9a" }).setDepth(4));
+        // Left: the shots tube at the board's scale, centred in its column,
+        // with "N left" under it and "< Next" beside the top item.
+        const gx = L.bx / 2;
+        const tubeW = 64 * k, tubeH = 256 * k;
+        const leftH = capH(ts) + 12;
+        const topSafe = L.H >= 1000 ? 82 : 70;
+        const tx = Math.round(gx - tubeW / 2);
+        const ty = Math.round(Math.max(topSafe, (L.H - tubeH - leftH) / 2));
+        side(this.toUi(this.add.image(tx, ty, "pg-tube").setOrigin(0, 0).setScale(k).setDepth(3)));
+        this.hudDyn.tube = { x: tx, y: ty, s: k, imgs: [] };
+        this.hudDyn.next = side(this.uiText(tx + tubeW + 4 * ts, ty + (36 + 8) * k, "< Next", ts, {}, [0, 0.5]).setDepth(4));
+        this.hudDyn.shots = side(this.uiText(tx + tubeW / 2, ty + tubeH + 6 + capH(ts) / 2, "", ts, { key: "pg-hud-shots" }).setDepth(4));
+
+        // Right: score, multiplier, lantern meter, board name on the wood panel.
+        const rx0 = L.bx + L.bw, gw = L.W - rx0;
+        const cx = Math.round(rx0 + gw / 2);
+        const contentW = Math.ceil(Math.max(
+          this.textW(boardName, ts), this.textW("25 lanterns left", ts), this.textW("000,000", big), 150 * ts));
+        const g1 = 8 * ts, g2 = 10 * ts;
+        const mh = Math.max(6, Math.round(8 * ts));
+        const contentH = capH(ts) + g1 + capH(big) + g1 + capH(big) + g2 + mh + g2 + capH(ts) + g1 + capH(ts);
+        const rail = 17 * k, pad = Math.round(10 * ts);
+        const aw = Math.ceil((contentW + 2 * pad) / k + 34), ah = Math.ceil((contentH + 2 * pad) / k + 34);
+        const pw = aw * k, ph = ah * k;
+        const px = Math.round(cx - pw / 2), py = Math.round((L.H - ph) / 2);
+        side(this.toUi(this.add.image(px, py, this.woodPanelTex(aw, ah)).setOrigin(0, 0).setScale(k).setDepth(2)));
+        let y = py + rail + pad;
+        const line = (sc: number) => { const c = y + capH(sc) / 2; y += capH(sc); return c; };
+        side(this.uiText(cx, line(ts), "Score", ts, { fill: "#d8cca4" }).setDepth(4));
+        y += g1;
+        this.hudDyn.score = side(this.uiText(cx, line(big), "0", big, { key: "pg-hud-score" }).setDepth(4));
+        y += g1;
+        this.hudDyn.mult = side(this.uiText(cx, line(big), "x1", big, { key: "pg-hud-mult" }).setDepth(4));
+        y += g2;
+        const mw = Math.round(contentW);
+        this.hudDyn.meterRect = [Math.round(cx - mw / 2), Math.round(y), mw, mh];
+        this.hudDyn.meter = side(this.toUi(this.add.graphics().setDepth(4)));
+        y += mh + g2;
+        this.hudDyn.left = side(this.uiText(cx, line(ts), "", ts, { key: "pg-hud-left" }).setDepth(4));
+        y += g1;
+        side(this.uiText(cx, line(ts), boardName, ts, { fill: "#d8cca4" }).setDepth(4));
+
+        // Desktop: the controls, at the top of the right column (as the
+        // homepage puts its hint at the top), clear of the panel.
+        if (!this.touchUi) {
+          const hint = this.breakAtDots(DESKTOP_HINT, gw - 24, ts);
+          const t = this.textTex(hint, { plate: { padX: 5 } });
+          const hy = 14;
+          if (hy + t.h * 2 * ts + 8 <= py) {
+            this.hudDyn.hint = side(this.uiText(cx, hy, hint, ts, { plate: { padX: 5 } }, [0.5, 0]).setDepth(4));
+          }
+        }
       } else {
-        // Narrow: one strip above the board.
-        const top = L.by - 44, w = L.bw, x0 = L.bx;
-        plate(x0, top, w, 38);
-        const cy = top + 13;
-        const q = w / 4;
-        this.hudDyn.shotIcon = this.keepHud(this.toUi(this.add.image(Math.round(x0 + q * 0.5 - 14), cy, this.itemTex(this.queue[0] ?? FALLBACK_ITEM)).setDepth(4)));
-        this.hudDyn.shots = this.keepHud(this.uiText(x0 + q * 0.5 - 2, cy, "", 1, { key: "pg-hud-shots" }, [0, 0.5]).setDepth(4));
-        this.hudDyn.score = this.keepHud(this.uiText(x0 + q * 1.5 + 6, cy, "0", 1, { key: "pg-hud-score" }).setDepth(4));
-        this.hudDyn.mult = this.keepHud(this.uiText(x0 + q * 2.5 + 4, cy, "x1", 1, { key: "pg-hud-mult" }).setDepth(4));
-        this.keepHud(this.toUi(this.add.image(Math.round(x0 + q * 3.5 - 12), cy, "pg-peg-orange").setDepth(4)));
-        this.hudDyn.left = this.keepHud(this.uiText(x0 + q * 3.5, cy, "", 1, { key: "pg-hud-left" }, [0, 0.5]).setDepth(4));
-        this.hudDyn.meterRect = [x0 + 8, top + 27, w - 16, 5];
+        // Narrow: one strip right under the back/pause row, each value with
+        // its icon; the board name and a hint under the board.
+        const w = L.bw, x0 = L.bx, top = L.by - 46;
+        const g = this.keepHud(this.toUi(this.add.graphics().setDepth(2)));
+        g.fillStyle(0x140e0a, 0.86).fillRect(x0 + 2, top, w - 4, 40).fillRect(x0, top + 2, w, 36);
+        const cy = top + 15;
+        const cells = [0.2, 0.36, 0.18, 0.26];
+        const left = (i: number) => x0 + w * cells.slice(0, i).reduce((a, b) => a + b, 0);
+        this.hudDyn.shotIcon = this.keepHud(this.toUi(this.add.image(Math.round(left(0) + 16), cy, this.itemTex(this.queue[0] ?? FALLBACK_ITEM)).setDepth(4)));
+        this.hudDyn.shots = this.keepHud(this.uiText(left(0) + 28, cy, "", ts, { key: "pg-hud-shots" }, [0, 0.5]).setDepth(4));
+        this.keepHud(this.toUi(this.add.image(Math.round(left(1) + 14), cy, "pg-star").setScale(0.5).setDepth(4)));
+        this.hudDyn.score = this.keepHud(this.uiText(left(1) + 26, cy, "0", ts, { key: "pg-hud-score" }, [0, 0.5]).setDepth(4));
+        this.hudDyn.mult = this.keepHud(this.uiText(left(2) + w * cells[2] / 2, cy, "x1", ts, { key: "pg-hud-mult" }).setDepth(4));
+        this.keepHud(this.toUi(this.add.image(Math.round(left(3) + 16), cy, "pg-peg-orange").setDepth(4)));
+        this.hudDyn.left = this.keepHud(this.uiText(left(3) + 28, cy, "", ts, { key: "pg-hud-left" }, [0, 0.5]).setDepth(4));
+        this.hudDyn.meterRect = [x0 + 8, top + 29, w - 16, 6];
         this.hudDyn.meter = this.keepHud(this.toUi(this.add.graphics().setDepth(4)));
+        // Under the board.
+        const below = L.H - (L.by + L.bh);
+        const cx = L.bx + L.bw / 2;
+        let y = L.by + L.bh + 18;
+        if (below >= 30) {
+          this.keepHud(this.uiText(cx, y, boardName, ts, { fill: "#d8cca4" }).setDepth(4));
+          y += 26;
+        }
+        if (below >= 56) {
+          this.hudDyn.hint = this.keepHud(this.uiText(cx, y, this.touchUi ? TOUCH_HINT : DESKTOP_HINT, ts,
+            { fill: CREAM, maxWidth: Math.floor((L.W - 24) / 2) }, [0.5, 0.5]).setDepth(4));
+        }
       }
       this.hudDirty = true;
       this.updateHud(true);
+      this.applyHudVisibility();
+    }
+
+    /** Short landscape screens: a panel covers the side columns, so hide them meanwhile. */
+    private applyHudVisibility() {
+      const L = this.L;
+      if (!L) return;
+      const hideSide = !!this.panelOpen && L.mode === "wide" && L.H < 560;
+      for (const o of this.hudDyn.side) (o as unknown as PhaserNS.GameObjects.Components.Visible).setVisible(!hideSide);
+      for (const im of this.hudDyn.tube?.imgs ?? []) im.setVisible(!hideSide);
+      this.hudDyn.next?.setVisible(!hideSide && this.queue.length > 0);
+      // The controls hint waits until the intro card is gone.
+      this.hudDyn.hint?.setVisible(this.panelOpen?.kind !== "intro" && !(hideSide && L.mode === "wide"));
     }
 
     private updateHud(force = false) {
@@ -599,37 +834,55 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const d = this.hudDyn;
       const L = this.L;
       const mult = this.multiplier();
+      // Each change gets a fresh texture key (the old one is dropped after the
+      // image has moved on), so a value can never be left showing stale.
       const set = (img: PhaserNS.GameObjects.Image | undefined, s: string, key: string, fill?: string) => {
         if (!img) return;
-        const t = this.textTex(s, { key, fill });
-        img.setTexture(key);
+        const id = `${key}|${fill ?? ""}|${s}`;
+        if (this.hudText.get(key) === id && img.texture.key !== "__MISSING") return;
+        this.hudText.set(key, id);
+        const prev = img.texture.key;
+        const nk = `${key}#${++this.textSeq}`;
+        const t = this.textTex(s, { key: nk, fill });
+        img.setTexture(nk);
         img.setOrigin(img.originX, img.originY === 0 ? 0 : t.capMid / t.h);
+        if (prev !== nk && (prev === key || prev.startsWith(`${key}#`))) {
+          this.textures.remove(prev);
+          this.textMeta.delete(prev);
+        }
       };
-      set(d.score, fmt(this.score), "pg-hud-score");
+      const scoreText = fmt(this.score);
+      set(d.score, scoreText, "pg-hud-score");
+      if (d.score) this.hudScore = scoreText;
       set(d.mult, `x${mult}`, "pg-hud-mult", ZONE_CSS[mult]);
       const left = this.orangeTotal - this.orangesHit;
       set(d.left, L.mode === "wide" ? `${left} lantern${left === 1 ? "" : "s"} left` : `${left}`, "pg-hud-left");
       const n = this.queue.length;
       set(d.shots, L.mode === "wide" ? `${n} left` : `${n}`, "pg-hud-shots");
-      if (d.shotIcon) d.shotIcon.setTexture(this.itemTex(this.queue[0] ?? FALLBACK_ITEM)).setVisible(n > 0);
-      // Meter: one cell per orange peg, coloured by multiplier zone.
+      // The strip always shows an item icon (the next one, or a coconut at 0).
+      if (d.shotIcon) d.shotIcon.setTexture(this.itemTex(this.queue[0] ?? FALLBACK_ITEM)).setAlpha(n > 0 ? 1 : 0.5);
+      // Meter: one cell per orange peg, coloured by multiplier zone; cells
+      // still to light are a muted version of their zone colour.
       if (d.meter && d.meterRect) {
         const g = d.meter.clear();
         const [mx, my, mw, mh] = d.meterRect;
         const N = this.orangeTotal;
         const zones = multiplierZones(N);
-        const cell = mw / N;
-        g.fillStyle(0x0c0806, 0.9).fillRect(mx - 2, my - 2, mw + 3, mh + 4);
+        g.fillStyle(0x140d08, 1).fillRect(mx - 2, my - 2, mw + 4, mh + 4);
         for (let i = 0; i < N; i++) {
           let m = 1;
           for (const z of zones) if (i >= z.from) m = z.mult;
           const on = i < this.orangesHit;
-          g.fillStyle(ZONE_COLORS[m], on ? 1 : 0.28).fillRect(Math.round(mx + i * cell), my, Math.max(1, Math.round(cell) - 1), mh);
+          const x0 = Math.round(mx + (i * mw) / N), x1 = Math.round(mx + ((i + 1) * mw) / N);
+          g.fillStyle(on ? ZONE_COLORS[m] : mixColor(0x56606e, ZONE_COLORS[m], 0.42), 1)
+            .fillRect(x0, my, Math.max(1, x1 - x0 - 1), mh);
+          if (on) g.fillStyle(0xffffff, 0.35).fillRect(x0, my, Math.max(1, x1 - x0 - 1), 1);
         }
       }
-      // Tube: the shots left, the next one at the top.
+      // Tube: the shots left, the next one at the top, at the board's scale.
       if (d.tube) {
         for (const im of d.tube.imgs) im.destroy();
+        this.hud = this.hud.filter(o => !d.tube!.imgs.includes(o as PhaserNS.GameObjects.Image));
         d.tube.imgs = [];
         const cap = 11;
         const { x, y, s } = d.tube;
@@ -639,6 +892,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           d.tube!.imgs.push(im);
           this.hud.push(im);
         });
+        this.applyHudVisibility();
       }
     }
 
@@ -652,33 +906,53 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         left: kb.addKey(K.LEFT), right: kb.addKey(K.RIGHT), a: kb.addKey(K.A), d: kb.addKey(K.D),
         space: kb.addKey(K.SPACE), enter: kb.addKey(K.ENTER), shift: kb.addKey(K.SHIFT),
       };
+      // Touch: press and drag to aim (the guide follows), let go to toss. A
+      // release outside the board, or above the muzzle, cancels the shot; a
+      // quick tap on the board aims at that point and tosses.
+      const inBoard = (p: PhaserNS.Input.Pointer) => {
+        const b = this.screenToBoard(p.x, p.y);
+        return b.x >= 0 && b.x <= BOARD_W && b.y >= 0 && b.y <= BOARD_H;
+      };
       this.input.on("pointermove", (p: PhaserNS.Input.Pointer) => {
         if (deps.isUiOpen() || this.state !== "aim") return;
-        if (p.wasTouch && !p.isDown) return;
-        if (this.touchAim && Math.hypot(p.x - this.touchAim.x0, p.y - this.touchAim.y0) > 6) this.touchAim.moved = true;
+        if (p.wasTouch) {
+          if (!p.isDown || !this.touchAim) return;
+          if (Math.hypot(p.x - this.touchAim.x0, p.y - this.touchAim.y0) > 6) this.touchAim.moved = true;
+          if (inBoard(p)) this.aimAtScreen(p.x, p.y);
+          return;
+        }
         this.aimAtScreen(p.x, p.y);
       });
       this.input.on("pointerdown", (p: PhaserNS.Input.Pointer) => {
         if (deps.isUiOpen() || this.state !== "aim") return;
-        this.aimAtScreen(p.x, p.y);
-        if (p.wasTouch) this.touchAim = { t0: this.time.now, moved: false, x0: p.x, y0: p.y };
-        else if (p.leftButtonDown()) this.fire();
+        if (p.wasTouch) {
+          this.touchAim = { t0: this.time.now, moved: false, x0: p.x, y0: p.y };
+          if (inBoard(p)) this.aimAtScreen(p.x, p.y);
+        } else if (p.leftButtonDown()) {
+          this.aimAtScreen(p.x, p.y);
+          this.fire();
+        }
       });
       this.input.on("pointerup", (p: PhaserNS.Input.Pointer) => {
         const t = this.touchAim;
         this.touchAim = null;
         if (!t || deps.isUiOpen() || this.state !== "aim") return;
-        // A drag (or a press held a moment) fires on release; so does a
-        // quick tap, which aims at the tap point first.
-        this.aimAtScreen(p.x, p.y);
+        const b = this.screenToBoard(p.x, p.y);
+        const ok = b.x >= 0 && b.x <= BOARD_W && b.y > PIVOT.y + MUZZLE && b.y <= BOARD_H;
+        if (!ok) return; // let go off the board or above the muzzle: no shot
+        this.aimAtBoard(b.x, b.y);
         this.fire();
       });
     }
 
-    private aimAtScreen(sx: number, sy: number) {
+    private screenToBoard(sx: number, sy: number) {
       const cam = this.boardCam, v = cam.worldView;
-      const wx = v.x + (sx - cam.x) / cam.zoom, wy = v.y + (sy - cam.y) / cam.zoom;
-      this.aimAtBoard(wx, wy);
+      return { x: v.x + (sx - cam.x) / cam.zoom, y: v.y + (sy - cam.y) / cam.zoom };
+    }
+
+    private aimAtScreen(sx: number, sy: number) {
+      const b = this.screenToBoard(sx, sy);
+      this.aimAtBoard(b.x, b.y);
     }
 
     private aimAtBoard(wx: number, wy: number) {
@@ -715,8 +989,13 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     private spawnBall(x: number, y: number, vx: number, vy: number): Ball {
       const b = addBall(this.world, x, y, vx, vy);
-      const im = this.toBoard(this.add.image(x, y, this.itemTex(this.shotItem)).setDepth(20));
+      const base = this.itemTex(this.shotItem);
+      const tex = this.textures.exists(`${base}-ol`) ? `${base}-ol` : base;
+      const im = this.toBoard(this.add.image(x, y, tex).setDepth(20));
       this.ballImgs.set(b.id, im);
+      // A soft light under the flying item, so it reads on dark trunks too.
+      this.ballHalos.set(b.id, this.toBoard(this.add.image(x, y, "pg-soft")
+        .setTint(0xfff3c4).setAlpha(0.55).setScale(0.85).setDepth(19)));
       return b;
     }
 
@@ -724,11 +1003,14 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const im = this.ballImgs.get(b.id);
       if (im) im.destroy();
       this.ballImgs.delete(b.id);
+      this.ballHalos.get(b.id)?.destroy();
+      this.ballHalos.delete(b.id);
     }
 
     private updateLauncher() {
       const a = this.aimDeg * Math.PI / 180;
       this.barrel.setRotation(-a);
+      this.paws.setPosition(this.barrel.x, this.barrel.y).setRotation(-a);
       const m = this.muzzle();
       const next = this.queue[0];
       const show = this.state === "aim" || this.state === "intro";
@@ -744,15 +1026,20 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       for (let i = 2; i < pts.length; i++) {
         const [x, y] = pts[i];
         const fade = 1 - (i / pts.length) * 0.55;
-        this.guide.fillStyle(0x1a120c, 0.55 * fade).fillRect(Math.round(x) - 1, Math.round(y) - 1, 4, 4);
+        this.guide.fillStyle(0x1a120c, 0.85 * fade).fillRect(Math.round(x) - 2, Math.round(y) - 2, 5, 5);
         this.guide.fillStyle(0xfff3c4, 0.95 * fade).fillRect(Math.round(x) - 1, Math.round(y) - 1, 3, 3);
       }
       if (path.hit) this.ghost.setTexture(this.itemTex(next)).setPosition(path.hit.x, path.hit.y).setVisible(true);
     }
 
     // ── Simulation ──────────────────────────────────────────────────────────
+    /** Debug (capture script): hold the simulation once the last-lantern zoom is in. */
+    private dbgHoldZoom = false;
+    private dbgHeld = false;
+
     update(_time: number, delta: number) {
       if (this.transitioning) return;
+      if (this.dbgHeld) return;
       if (deps.isUiOpen()) { this.guide.clear(); this.ghost.setVisible(false); return; }
       const dt = Math.min(delta, 50) / 1000;
 
@@ -780,6 +1067,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         if (!im || !b.alive) continue;
         im.setPosition(b.x, b.y);
         im.rotation += (b.vx / b.r) * dt * this.timeScale * 0.6;
+        this.ballHalos.get(b.id)?.setPosition(b.x, b.y);
       }
       if (this.world.rings.length) this.syncPegs();
       const boat = this.world.boat;
@@ -790,6 +1078,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         if (!this.world.balls.some(b => b.alive)) this.endShot();
       }
       this.updateZoom(dt);
+      if (this.dbgHoldZoom && this.lastLantern && this.zoomF > 1.45) { this.dbgHeld = true; this.dbgHoldZoom = false; }
       this.updateLauncher();
       this.updateHud();
       if (this.potGfx) { this.drawPots(dt); this.placePotLabels(); }
@@ -806,7 +1095,12 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         case "caught": {
           this.removeBallImg(e.ball);
           const boat = this.world.boat;
-          if (boat) this.fx("pg-splash", boat.x, boat.y - 8, 1.4);
+          if (boat) {
+            // A big splash and a ring of light where the boat caught it.
+            this.fx("pg-splash", boat.x, boat.y - 12, 2.2);
+            const ring = this.toBoard(this.add.image(boat.x, boat.y - 8, "pg-catch").setDepth(24).setScale(0.5));
+            this.tweens.add({ targets: ring, scale: 1.2, alpha: 0, duration: 520, ease: "Quad.easeOut", onComplete: () => ring.destroy() });
+          }
           this.freeBall();
           break;
         }
@@ -843,6 +1137,11 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         o.glow?.setVisible(true);
         if (o.glow) this.tweens.add({ targets: o.glow, alpha: 0.55, duration: 90 });
       } else o.img.setTexture(`pg-peg-${o.kind}-lit`);
+      // A soft glow under a lit peg, so it reads as a lit lantern.
+      const HALO: Record<PegKind, number> = { blue: 0x6ab8ff, orange: 0xffa040, purple: 0xd58cff, green: 0x8cff9a };
+      o.halo = this.toBoard(this.add.image(o.phys.x, o.phys.y, "pg-soft").setTint(HALO[o.kind])
+        .setBlendMode(Phaser.BlendModes.ADD).setDepth(9.6).setAlpha(0).setScale(o.phys.shape === "brick" ? 1.3 : 0.9));
+      this.tweens.add({ targets: o.halo, alpha: 0.75, duration: 120 });
       this.tweens.add({ targets: o.img, scale: 1.25, duration: 70, yoyo: true, ease: "Quad.easeOut" });
       if (o.kind === "orange") {
         const before = mult;
@@ -882,10 +1181,10 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const p = this.panda;
       this.tweens.killTweensOf(p);
       // A small happy bounce in place (the jump frames face sideways).
-      p.setY(36);
+      p.setY(PANDA_Y);
       this.tweens.add({
-        targets: p, y: 29, duration: 140, yoyo: true, repeat: 1, ease: "Quad.easeOut",
-        onComplete: () => p.setY(36),
+        targets: p, y: PANDA_Y - 7, duration: 140, yoyo: true, repeat: 1, ease: "Quad.easeOut",
+        onComplete: () => p.setY(PANDA_Y),
       });
     }
 
@@ -896,11 +1195,14 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const { x, y } = o.phys;
       const fxKey = o.kind === "orange" ? "pg-burst" : "pg-sparkle";
       this.fx(fxKey, x, y, o.kind === "orange" ? 1.1 : 0.9);
-      const targets = o.glow ? [o.img, o.glow] : [o.img];
-      this.tweens.add({ targets, scale: 1.4, alpha: 0, duration: 160, onComplete: () => { o.img.destroy(); o.glow?.destroy(); } });
+      const targets = [o.img, ...(o.glow ? [o.glow] : []), ...(o.halo ? [o.halo] : [])];
+      this.tweens.add({
+        targets, scale: 1.4, alpha: 0, duration: 160,
+        onComplete: () => { o.img.destroy(); o.glow?.destroy(); o.halo?.destroy(); },
+      });
       if (popup && o.points > 0) {
-        const col = o.kind === "orange" ? "#ffb35c" : o.kind === "purple" ? "#e0a8ff" : o.kind === "green" ? "#a8f0a0" : CREAM;
-        this.popup(x, y - 8, `${fmt(o.points)}`, col, 1);
+        const col = o.kind === "orange" ? "#ffb35c" : o.kind === "purple" ? "#e8b4ff" : o.kind === "green" ? "#a8f0a0" : "#a8d8ff";
+        this.popup(x, y - 8, `${fmt(o.points)}`, col, this.L.ts);
       }
     }
 
@@ -919,18 +1221,82 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       return im;
     }
 
-    private banner(s: string, fill: string) {
+    /** Pixel text on a dark wood plank (opaque, outlined, two boards and four nails). */
+    private plankTex(s: string, fill: string) {
+      const key = `pg-plank|${fill}|${s}`;
+      const m = this.textMeta.get(key);
+      if (m && this.textures.exists(key)) return { key, ...m };
+      const t = rasterPixelText(deps.font, s, { fill });
+      const px = 6, py = 3;
+      const w = t.w + 2 * px, h = t.h + 2 * py;
+      const c = document.createElement("canvas");
+      c.width = w * TR; c.height = h * TR;
+      const ctx = c.getContext("2d")!;
+      const rect = (x: number, y: number, rw: number, rh: number, col: string) => {
+        ctx.fillStyle = col; ctx.fillRect(x * TR, y * TR, rw * TR, rh * TR);
+      };
+      rect(1, 0, w - 2, 1, "#22180f"); rect(1, h - 1, w - 2, 1, "#22180f");
+      rect(0, 1, 1, h - 2, "#22180f"); rect(w - 1, 1, 1, h - 2, "#22180f");
+      rect(1, 1, w - 2, h - 2, "#7a4a26");
+      rect(1, 1, w - 2, 1, "#b8743e");
+      rect(1, h - 2, w - 2, 1, "#4e2c14");
+      const seam = Math.floor(h / 2);
+      rect(1, seam, w - 2, 1, "#5a3319");
+      rect(1, seam + 1, w - 2, 1, "#94592c");
+      for (let i = 0; i < Math.floor(w / 14); i++) {
+        const gx = 4 + ((i * 37) % Math.max(1, w - 12)), gy = 3 + ((i * 5) % Math.max(1, h - 6));
+        if (gy !== seam && gy !== seam + 1) rect(gx, gy, 3 + (i % 3), 1, "#6a3f20");
+      }
+      for (const [nx, ny] of [[2, 2], [w - 3, 2], [2, h - 3], [w - 3, h - 3]]) rect(nx, ny, 1, 1, "#e2c48a");
+      ctx.drawImage(t.canvas, px * TR, py * TR);
+      if (this.textures.exists(key)) this.textures.remove(key);
+      this.textures.addCanvas(key, c);
+      const meta = { w, h, capMid: t.capMid + py };
+      this.textMeta.set(key, meta);
+      return { key, ...meta };
+    }
+
+    /**
+     * A wood banner over the board. In-flight banners ("Free coconut!",
+     * "Coconut Split!") are at most 2x, stay under a second and sit in the
+     * half of the board away from the ball; the festival banner is at least
+     * as big, stays longer and can carry a sub-line.
+     */
+    private banner(s: string, fill: string, o: { big?: boolean; sub?: string; hold?: number } = {}) {
       const L = this.L;
-      // Biggest whole scale that leaves a margin on the board.
-      const t = this.textTex(s, { fill, plate: { padX: 5, padY: 2, alpha: 0.7 } });
-      const w1 = t.w * 2; // art px, drawn 2 screen px each
-      const scale = Math.max(1, Math.min(3, Math.floor((L.bw * 0.86) / w1)));
-      const im = this.uiText(L.bx + L.bw / 2, L.by + L.bh * 0.36, s, scale,
-        { fill, plate: { padX: 5, padY: 2, alpha: 0.7 } }).setDepth(30).setAlpha(0);
-      const s0 = im.scale;
-      im.setScale(s0 * 0.6);
-      this.tweens.add({ targets: im, alpha: 1, scale: s0, duration: 160, ease: "Back.easeOut" });
-      this.tweens.add({ targets: im, alpha: 0, y: im.y - 16, delay: 1100, duration: 350, onComplete: () => im.destroy() });
+      const fitS = (wArt: number) => {
+        for (const S of [3, 2.5, 2, 1.5, 1]) if (wArt * 2 * S <= L.bw * 0.94) return S;
+        return 1;
+      };
+      // The widest banner sets the in-flight size, so the festival is never smaller.
+      const flightS = Math.min(2, fitS(this.plankTex("Lantern Festival", "#ffd27a").w));
+      const t = this.plankTex(s, fill);
+      const S = o.big ? Math.max(flightS, Math.min(3, fitS(t.w))) : flightS;
+      const balls = this.world.balls.filter(b => b.alive);
+      const dist = (y: number) => Math.min(...balls.map(b => Math.abs(b.y - y)));
+      const yB = !balls.length || dist(150) >= dist(320) ? 150 : 320;
+      const cx = L.bx + L.bw / 2, cy = Math.round(L.by + yB * L.k);
+      const parts: PhaserNS.GameObjects.Image[] = [];
+      const add = (key: string, sc: number, y: number, capMid: number, h: number) => {
+        const im = this.toUi(this.add.image(Math.round(cx), Math.round(y), key)
+          .setOrigin(0.5, capMid / h).setScale(sc * 2 / TR).setDepth(30).setAlpha(0));
+        parts.push(im);
+        return im;
+      };
+      add(t.key, S, cy, t.capMid, t.h);
+      if (o.sub) {
+        const subS = S >= 2.5 ? 1.5 : 1;
+        const st = this.plankTex(o.sub, CREAM);
+        const y = cy + (t.h - t.capMid) * 2 * S + 6 + st.capMid * 2 * subS;
+        add(st.key, subS, y, st.capMid, st.h);
+      }
+      const hold = o.hold ?? (o.big ? 1700 : 650);
+      for (const im of parts) {
+        const s0 = im.scale;
+        im.setScale(s0 * 0.6);
+        this.tweens.add({ targets: im, alpha: 1, scale: s0, duration: 150, ease: "Back.easeOut" });
+        this.tweens.add({ targets: im, alpha: 0, y: im.y - 12, delay: 150 + hold, duration: 220, onComplete: () => im.destroy() });
+      }
     }
 
     // ── Last lantern ────────────────────────────────────────────────────────
@@ -943,7 +1309,10 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         if (!b.alive) continue;
         const dx = t.phys.x - b.x, dy = t.phys.y - b.y, d = Math.hypot(dx, dy);
         const toward = dx * b.vx + dy * b.vy > 0;
-        const range = this.lastLantern ? 90 : 70;
+        // A fast ball covers 70 units in a frame or two, so look further ahead
+        // the faster it moves (about a quarter second out) and the zoom still lands.
+        const ahead = Math.min(140, Math.max(70, Math.hypot(b.vx, b.vy) * 0.25));
+        const range = this.lastLantern ? ahead + 20 : ahead;
         if (d < range && (toward || (this.lastLantern && d < 30)) && d < best) { best = d; near = b; }
       }
       this.lastLantern = !!near;
@@ -969,13 +1338,21 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.time.delayedCall(lit.length * gap + 250, () => this.afterPops());
     }
 
+    /** Text on a small wood plank floating up from a screen point. */
+    private floatPlank(x: number, y: number, s: string, fill: string, scale: number, rise: number, ms: number) {
+      const t = this.plankTex(s, fill);
+      const im = this.toUi(this.add.image(Math.round(x), Math.round(y), t.key)
+        .setOrigin(0.5, t.capMid / t.h).setScale(scale * 2 / TR).setDepth(28));
+      this.tweens.add({ targets: im, y: im.y - rise, duration: ms, ease: "Quad.easeOut" });
+      this.tweens.add({ targets: im, alpha: 0, delay: ms * 0.7, duration: ms * 0.3, onComplete: () => im.destroy() });
+      return im;
+    }
+
     private afterPops() {
       const L = this.L;
       if (this.shotScore > 0) {
-        const im = this.uiText(L.bx + L.bw / 2, L.by + L.bh * 0.55, `+${fmt(this.shotScore)}`, L.bw >= 720 ? 3 : 2,
-          { fill: "#ffe9a8", plate: { padX: 4, padY: 1, alpha: 0.55 } }).setDepth(28);
-        this.tweens.add({ targets: im, y: im.y - 30, duration: 1000, ease: "Quad.easeOut" });
-        this.tweens.add({ targets: im, alpha: 0, delay: 700, duration: 400, onComplete: () => im.destroy() });
+        this.floatPlank(L.bx + L.bw / 2, L.by + L.bh * 0.55, `+${fmt(this.shotScore)}`, "#ffe9a8",
+          L.mode === "wide" ? L.big : 1.5, 30, 1100);
       }
       if (this.festival) { this.time.delayedCall(600, () => this.shotBonus()); return; }
       let wait = this.shotScore > 0 ? 450 : 150;
@@ -985,9 +1362,13 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     private nextTurn() {
       if (this.transitioning) return;
+      // Back to a full view at once, so a zoom-out never runs into the next aim.
+      this.zoomF = 1;
+      this.applyBoardCam();
       if (!this.queue.length) {
         this.state = "done";
         this.showPanel({ kind: "lost", score: this.score, left: this.orangeTotal - this.orangesHit });
+        this.time.delayedCall(60, () => this.updateHud(true));
         return;
       }
       this.choosePurple();
@@ -1000,20 +1381,25 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       if (this.festival) return;
       this.festival = true;
       this.time.delayedCall(450, () => { this.lastLantern = false; });
-      this.banner("Lantern Festival", "#ffd27a");
+      this.banner("Lantern Festival", "#ffd27a", { big: true, sub: "Land in a bonus pot" });
       this.hop();
-      // Fireworks over the board.
+      // A white flash, then the board dims a little so the fireworks glow.
+      const flash = this.toBoard(this.add.rectangle(0, 0, BOARD_W, BOARD_H, 0xffffff, 0.4).setOrigin(0, 0).setDepth(27));
+      this.tweens.add({ targets: flash, alpha: 0, duration: 280, onComplete: () => flash.destroy() });
+      this.dim = this.toBoard(this.add.rectangle(0, 0, BOARD_W, BOARD_H, 0x05060c, 0).setOrigin(0, 0).setDepth(9));
+      this.tweens.add({ targets: this.dim, fillAlpha: 0.24, duration: 400 });
+      // Fireworks over the board, at the board's pixel size.
       const keys = ["a", "b", "c", "d"];
       for (let i = 0; i < 16; i++) {
         this.time.delayedCall(i * 170 + Math.random() * 80, () => {
           const x = 50 + Math.random() * (BOARD_W - 100), y = 70 + Math.random() * 240;
           const fw = this.toBoard(this.add.image(x, y, `pg-firework-${keys[i % 4]}`)
-            .setDepth(26).setBlendMode(Phaser.BlendModes.ADD).setScale(0.25).setRotation(Math.random() * 6.28));
-          this.tweens.add({ targets: fw, scale: 1 + Math.random() * 0.4, angle: fw.angle + 40, duration: 700, ease: "Cubic.easeOut" });
-          this.tweens.add({ targets: fw, alpha: 0, delay: 350, duration: 450, onComplete: () => fw.destroy() });
+            .setDepth(26).setBlendMode(Phaser.BlendModes.ADD).setScale(0.3).setRotation(Math.random() * 6.28));
+          this.tweens.add({ targets: fw, scale: 0.85 + Math.random() * 0.15, angle: fw.angle + 40, duration: 700, ease: "Cubic.easeOut" });
+          this.tweens.add({ targets: fw, alpha: 0, delay: 400, duration: 450, onComplete: () => fw.destroy() });
         });
       }
-      // The bottom turns into bonus pots: the boat sinks away, posts rise.
+      // The bottom turns into bonus pots: the boat sinks away, the pots rise.
       const boat = this.world.boat;
       this.world.boat = null;
       if (boat && this.boatImg) {
@@ -1028,6 +1414,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         for (const y of [482, 494, 506]) this.world.pegs.push(makePeg({ x, y, r: 3, hittable: false }));
       }
       this.potGfx = this.toBoard(this.add.graphics().setDepth(11));
+      this.potAppear = 0;
       this.layoutPots();
     }
 
@@ -1035,16 +1422,12 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       for (const l of this.potLabels) l.destroy();
       this.potLabels = [];
       if (!this.potGfx || !this.L) return;
-      const potW = (WALL_R - WALL_L) / 5;
-      // Labels live on the UI camera; placePotLabels keeps them on their pots
-      // and hides them while the board is zoomed.
-      const room = potW * this.L.k;
-      // Full numbers if the widest one fits its pot, else "10k" style for all.
-      const widest = Math.max(...POT_VALUES.map(v => this.textTex(fmt(v), { fill: "#fff1c2" }).w * 2));
-      const useFull = widest <= room - 10;
+      // Labels live on the UI camera (above every peg); placePotLabels keeps
+      // them on their pots, fades them in with the pots and hides them while
+      // the board is zoomed. One format everywhere: "10k".
       POT_VALUES.forEach((v, i) => {
-        const s = useFull ? fmt(v) : `${v / 1000}k`;
-        this.potLabels.push(this.uiText(0, 0, s, 1, { fill: i === 2 ? "#ffe27a" : "#fff1c2" }).setDepth(6).setAlpha(0));
+        this.potLabels.push(this.uiText(0, 0, `${v / 1000}k`, this.L.ts,
+          { fill: i === 2 ? "#ffe27a" : "#fff1c2" }).setDepth(6).setAlpha(0));
       });
       this.placePotLabels();
     }
@@ -1057,28 +1440,46 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const cx = cam.x + cam.width / 2, cy = cam.y + cam.height / 2;
       const k = cam.zoom;
       const mid = cam.midPoint;
+      const lift = (1 - this.potAppear) * 26;
       this.potLabels.forEach((l, i) => {
-        const x = WALL_L + potW * (i + 0.5), y = 496;
-        l.setPosition(Math.round(cx + (x - mid.x) * k), Math.round(cy + (y - mid.y) * k));
-        l.setAlpha(z < 1.03 ? Math.min(1, l.alpha + 0.08) : 0);
+        const x = WALL_L + potW * (i + 0.5), y = 497 + lift;
+        const sx = Math.round(cx + (x - mid.x) * k), sy = Math.round(cy + (y - mid.y) * k);
+        l.setPosition(sx, sy);
+        // While the board is still zoomed, show a label only if its pot is in view.
+        const inView = z < 1.03 || (sx - l.displayWidth / 2 >= cam.x && sx + l.displayWidth / 2 <= cam.x + cam.width
+          && sy + l.displayHeight / 2 <= cam.y + cam.height);
+        l.setAlpha(inView ? this.potAppear : 0);
       });
     }
 
+    /** Five wooden pots along the bottom, the 100k one in the middle trimmed in gold. */
     private drawPots(dt: number) {
       const g = this.potGfx!;
       g.clear();
+      this.potAppear = Math.min(1, this.potAppear + dt * 3);
+      const a = this.potAppear, lift = Math.round((1 - a) * 26);
       const potW = (WALL_R - WALL_L) / 5;
       for (let i = 0; i < 5; i++) {
         this.potFlash[i] = Math.max(0, this.potFlash[i] - dt * 1.5);
-        const x = WALL_L + potW * i;
-        const base = i === 2 ? 0xffc94d : i % 2 ? 0xf08a3c : 0xd2602f;
-        g.fillStyle(base, 0.32 + 0.5 * this.potFlash[i]).fillRect(x + 2, 476, potW - 4, 36);
-        g.fillStyle(0xfff0b0, 0.5 + 0.5 * this.potFlash[i]).fillRect(x + 2, 476, potW - 4, 2);
+        const x = Math.round(WALL_L + potW * i) + 3, w = Math.round(potW) - 6;
+        const top = 478 + lift, h = BOARD_H - top;
+        const gold = i === 2;
+        // Outline, body, a darker band, the rim with its highlight.
+        g.fillStyle(0x1e120b, a).fillRect(x, top, w, h);
+        g.fillStyle(gold ? 0x8a5a18 : 0x6a3e1e, a).fillRect(x + 1, top + 1, w - 2, h - 1);
+        g.fillStyle(gold ? 0x6e4612 : 0x552f16, a).fillRect(x + 1, top + 14, w - 2, 4);
+        g.fillStyle(gold ? 0xffd25a : 0xc98a4a, a).fillRect(x + 1, top + 1, w - 2, 4);
+        g.fillStyle(gold ? 0xfff0a8 : 0xe8b070, a).fillRect(x + 2, top + 1, w - 4, 1);
+        g.fillStyle(0x1e120b, a).fillRect(x + 1, top + 5, w - 2, 1);
+        if (this.potFlash[i] > 0) g.fillStyle(0xfff3c4, 0.55 * this.potFlash[i]).fillRect(x + 1, top + 1, w - 2, h - 1);
       }
-      g.fillStyle(0x6d7a34, 1);
-      for (let i = 1; i < 5; i++) g.fillRect(Math.round(WALL_L + potW * i) - 2, 478, 4, 34);
-      g.fillStyle(0xc4c76d, 1);
-      for (let i = 1; i < 5; i++) g.fillRect(Math.round(WALL_L + potW * i) - 2, 478, 1, 34);
+      // Bamboo posts between the pots.
+      for (let i = 1; i < 5; i++) {
+        const px = Math.round(WALL_L + potW * i) - 2;
+        g.fillStyle(0x1e120b, a).fillRect(px - 1, 474 + lift, 6, BOARD_H - 474);
+        g.fillStyle(0x8e9a45, a).fillRect(px, 475 + lift, 4, BOARD_H - 475);
+        g.fillStyle(0xc4c76d, a).fillRect(px, 475 + lift, 1, BOARD_H - 475);
+      }
     }
 
     private potLanding(x: number) {
@@ -1087,7 +1488,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const v = POT_VALUES[i];
       this.score += v;
       this.potFlash[i] = 1;
-      this.popup(WALL_L + potW * (i + 0.5), 470, `+${fmt(v)}`, "#ffe27a", 2, 40, 1300);
+      const [sx, sy] = this.toScreen(WALL_L + potW * (i + 0.5), 462);
+      this.floatPlank(sx, sy, `+${fmt(v)}`, "#ffe27a", this.L.mode === "wide" ? this.L.big : 1.5, 40, 1300);
       this.fx("pg-burst", WALL_L + potW * (i + 0.5), 488, 1.6);
       this.hudDirty = true;
     }
@@ -1102,7 +1504,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           this.queue.shift();
           this.score += SHOT_BONUS;
           this.hudDirty = true;
-          const im = this.uiText(L.bx + L.bw / 2, L.by + L.bh * 0.7, `+${fmt(SHOT_BONUS)}`, 2, { fill: "#ffe9a8" }).setDepth(28);
+          const im = this.uiText(L.bx + L.bw / 2, L.by + L.bh * 0.7, `+${fmt(SHOT_BONUS)}`, L.mode === "wide" ? L.big : 1.5,
+            { fill: "#ffe9a8" }).setDepth(28);
           this.tweens.add({ targets: im, y: im.y - 40, alpha: 0, duration: 650, onComplete: () => im.destroy() });
         });
       }
@@ -1113,11 +1516,17 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.state = "done";
       this.hop();
       this.updateHud(true);
+      const last = this.levelIndex >= LEVELS.length - 1;
       const total = this.runTotal + this.score;
+      // A cleared board moves the run on: coming back starts the next board
+      // (or, after the last one, a fresh run).
+      saveProgress(last ? 0 : this.levelIndex + 1, last ? 0 : total);
       this.showPanel({
-        kind: "won", board: this.level.name, boardScore: this.score, total,
-        last: this.levelIndex >= LEVELS.length - 1,
+        kind: "won", board: this.level.name, boardScore: this.score, total, last,
+        nextBoard: last ? undefined : LEVELS[this.levelIndex + 1].name,
       });
+      // Draw the HUD once more after the panel is up, so both show the same score.
+      this.time.delayedCall(60, () => this.updateHud(true));
     }
 
     // ── React panels and the back button ────────────────────────────────────
@@ -1174,6 +1583,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         state: () => ({
           state: this.state, level: this.levelIndex, board: this.level.name,
           score: this.score, total: this.runTotal + this.score, shotScore: this.shotScore,
+          hudScore: this.hudScore,
           shotsLeft: this.queue.length, queue: this.queue.map(q => q.key),
           orangesLeft: this.orangeTotal - this.orangesHit, orangeTotal: this.orangeTotal,
           multiplier: this.multiplier(), aim: this.aimDeg,
@@ -1181,7 +1591,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           lit: this.pegs.filter(p => p.lit && !p.popped).length,
           popped: this.pegs.filter(p => p.popped).length,
           pegs: this.pegs.length,
-          festival: this.festival, lastLantern: this.lastLantern,
+          festival: this.festival, lastLantern: this.lastLantern, held: this.dbgHeld,
           zoom: Math.round(this.zoomF * 100) / 100, timeScale: Math.round(this.timeScale * 100) / 100,
           boat: this.world.boat ? { x: Math.round(this.world.boat.x), y: this.world.boat.y } : null,
           panel: this.panelOpen?.kind ?? null,
@@ -1190,8 +1600,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         }),
         skipIntro: () => { if (this.state === "intro") this.onAction("play"); },
         setLevel: (i: number) => this.restartAt(i, 0),
-        clearAllButOne: (keep = 1) => {
+        clearAllButOne: (keep = 1, near?: { x: number; y: number }) => {
           const os = remaining();
+          if (near) os.sort((a, b) => Math.hypot(a.phys.x - near.x, a.phys.y - near.y) - Math.hypot(b.phys.x - near.x, b.phys.y - near.y));
           os.slice(keep).forEach(o => {
             o.lit = true; o.points = PEG_POINTS.orange * this.multiplier();
             this.score += o.points;
@@ -1242,6 +1653,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           return this.queue.length;
         },
         steps: () => Math.round(this.world.t / STEP),
+        /** Hold the game still the next time the last-lantern zoom is in (for a screenshot); release() lets it go. */
+        holdAtZoom: (on = true) => { this.dbgHoldZoom = on; return on; },
+        release: () => { const was = this.dbgHeld; this.dbgHeld = false; return was; },
       };
     }
   };
