@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [
       { source: "/experiments", destination: "https://experiments.rogerflores.dev", permanent: false },
+      { source: "/experiments/:path*", destination: "https://experiments.rogerflores.dev/:path*", permanent: false },
     ];
   },
 };
