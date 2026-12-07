@@ -1,4 +1,4 @@
-import { BoringClient, JokeCard, CalendarWidget, ComingSoonLink, GameVersionLink } from './BoringClient'
+import { BoringClient, JokeCard, ComingSoonLink, GameVersionLink } from './BoringClient'
 import { GITHUB_URL, LINKEDIN_URL } from '@/app/lib/socialLinks'
 
 export default function Boring() {
@@ -17,7 +17,7 @@ export default function Boring() {
           <nav>
             <a href="#projects">projects</a><span className="sep">·</span>
             <a href="#about">about</a><span className="sep">·</span>
-            <a href="#chat">chat</a><span className="sep">·</span>
+            <a href="#connect">connect</a><span className="sep">·</span>
             <a href="/rflores_resume.pdf">resume</a>
             <span className="badges" aria-label="Profiles">
               <a className="badge gh" href={GITHUB_URL} target="_blank" rel="noopener" aria-label="GitHub" title="GitHub">
@@ -43,7 +43,7 @@ export default function Boring() {
 
           <div className="hero-status">
             <span className="live-dot" aria-hidden="true" />
-            <span>Open · May 2026</span>
+            <span>AI agents @ LiveFlow</span>
             <span className="sep">·</span>
             <span>Builds, ships, answers pages</span>
             <span className="sep">·</span>
@@ -194,8 +194,7 @@ export default function Boring() {
               <p>
                 I&apos;m always happy to chat about anything! You can reach me at{' '}
                 <a href="mailto:rflores3113@gmail.com">rflores3113@gmail.com</a>,
-                or <a href="#chat" className="anchor">book a 15-minute call</a> on
-                my calendar below.
+                or <a href={LINKEDIN_URL} target="_blank" rel="noopener" className="anchor">connect on LinkedIn</a>.
               </p>
             </div>
 
@@ -326,6 +325,38 @@ export default function Boring() {
               </div>
             </a>
 
+            {/* Talent Search */}
+            <a className="bcard" href="https://github.com/RogerFlores3113/talent-tracker" target="_blank" rel="noopener" data-page="1">
+              <div className="pwindow">
+                <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">github.com/RogerFlores3113/talent-tracker</span></div>
+                <div className="pthumb">
+                  <img src="/screenshots/talent-search.svg" alt="Talent Search illustration" />
+                </div>
+                <div className="pmeta">
+                  <div className="ptitle">Talent Search <span className="badge live">Released</span></div>
+                  <p className="pblurb">A candidate database for recruiters that lives on their own computer. Fast search, a pipeline for every job, and their AI app does the typing.</p>
+                  <div className="ptags"><span className="ptag">Python</span><span className="ptag">FastAPI</span><span className="ptag">MCP</span></div>
+                  <div className="popen"><span>GitHub</span><span className="arrow">↗</span></div>
+                </div>
+              </div>
+            </a>
+
+            {/* Job App Tracker */}
+            <div className="bcard private" data-page="1">
+              <div className="pwindow">
+                <div className="pbar"><span className="dot r" /><span className="dot y" /><span className="dot g" /><span className="url">localhost · job app tracker</span></div>
+                <div className="pthumb">
+                  <img src="/screenshots/job-app-tracker.svg" alt="Job App Tracker illustration" />
+                </div>
+                <div className="pmeta">
+                  <div className="ptitle">Job App Tracker <span className="badge wip">Private</span></div>
+                  <p className="pblurb">Talent Search&apos;s sibling, for job seekers. Every job you saved or applied to, where it stands, who you talked to, and what to follow up on. Runs on your own computer.</p>
+                  <div className="ptags"><span className="ptag">Python</span><span className="ptag">FastAPI</span><span className="ptag">MCP</span></div>
+                  <div className="popen muted"><span>Private repo</span></div>
+                </div>
+              </div>
+            </div>
+
             {/* Search */}
             <div className="bcard coming" data-page="1" aria-hidden="true">
               <div className="pwindow">
@@ -365,58 +396,36 @@ export default function Boring() {
           </div>
         </section>
 
-        {/* ═══════════ CHAT (calendar) ═══════════ */}
-        <section className="calendar" id="chat">
-          <div className="calendar-grid">
+        {/* ═══════════ CONNECT ═══════════ */}
+        <section className="cta closer" id="connect">
+          <div className="seclabel" style={{ color: 'var(--rust)' }}>Say hi</div>
+          <div className="cta-grid">
             <div>
-              <span className="seclabel">Book 15 minutes</span>
-              <h2>Want to <em>chat</em>? Pick a green day.</h2>
+              <h4>Not job hunting, but <em>happy to connect</em>.</h4>
               <p>
-                I&apos;m always happy to chat about anything! You can reach me at{' '}
-                <a href="mailto:rflores3113@gmail.com" style={{ color: 'var(--rust)', borderBottom: '1px solid var(--rust)', paddingBottom: '1px' }}>rflores3113@gmail.com</a>,
-                or book a 15-minute call on my calendar below.
+                I&apos;m not looking for a new role right now. I&apos;m still
+                always happy to chat about anything, so find me on LinkedIn
+                or send me an email.
               </p>
               <div className="cta-row">
-                <a className="book-cta primary" href="https://cal.com/rogerflores/15min" target="_blank" rel="noopener">
-                  Open booking page
+                <a className="mail-btn" href={LINKEDIN_URL} target="_blank" rel="noopener">
+                  Connect on LinkedIn
                   <span className="arrow">↗</span>
                 </a>
-                <a className="book-cta secondary" href="mailto:rflores3113@gmail.com">
-                  Email me
+                <a className="mail-btn ghost" href="mailto:rflores3113@gmail.com">
+                  rflores3113@gmail.com
                   <span className="arrow">→</span>
                 </a>
               </div>
-              <div className="book-note" />
-            </div>
-
-            <CalendarWidget />
-          </div>
-        </section>
-
-        {/* ═══════════ CLOSER ═══════════ */}
-        <section className="cta closer">
-          <div className="seclabel" style={{ color: 'var(--rust)' }}>Open to work</div>
-          <div className="cta-grid">
-            <div>
-              <h4>Open to <em>Software Engineering</em> roles.</h4>
-              <p>
-                AI, Forward Deployed, or Founding engineering. SF Bay Area
-                or remote. Happy to chat even if the timing isn&apos;t right!
-              </p>
-              <a className="mail-btn" href="mailto:rflores3113@gmail.com">
-                rflores3113@gmail.com
-                <span className="arrow">→</span>
-              </a>
               <div className="cta-also">
-                or grab the <a href="/rflores_resume.pdf">resume (pdf)</a> ·{' '}
-                <a href={LINKEDIN_URL}>LinkedIn</a>
+                or grab the <a href="/rflores_resume.pdf">resume (pdf)</a>
               </div>
             </div>
 
             <div className="cta-grid-cells">
-              <div className="cell"><div className="k">Status</div><div className="v">Open · May 2026</div></div>
+              <div className="cell"><div className="k">Status</div><div className="v">Not job hunting</div></div>
               <div className="cell"><div className="k">Location</div><div className="v">SF Bay Area</div></div>
-              <div className="cell"><div className="k">Looking for</div><div className="v">AI · FDE · founding</div></div>
+              <div className="cell"><div className="k">Best way</div><div className="v">LinkedIn</div></div>
               <div className="cell"><div className="k">Reply within</div><div className="v">~24h</div></div>
             </div>
           </div>
