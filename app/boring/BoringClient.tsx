@@ -128,6 +128,29 @@ export function BoringClient() {
     }
   }, [])
 
+  /* Phone menu: close after picking a link, on an outside tap, or on Escape */
+  useEffect(() => {
+    const menu = document.querySelector<HTMLDetailsElement>('.rail-menu')
+    if (!menu) return
+    const onClick = (e: MouseEvent) => {
+      if (!menu.open) return
+      const t = e.target as HTMLElement
+      if (!menu.contains(t) || t.closest('.rail-menu-panel a')) menu.open = false
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && menu.open) {
+        menu.open = false
+        menu.querySelector('summary')?.focus()
+      }
+    }
+    document.addEventListener('click', onClick)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('click', onClick)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [])
+
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href^="#"]')
