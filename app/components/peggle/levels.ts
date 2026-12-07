@@ -103,7 +103,7 @@ const grove: LevelDef = {
   name: "Bamboo Grove",
   board: "grove",
   orangeCount: 20,
-  shots: 12,
+  shots: 13,
   boatSpeed: 95,
   rings: [],
   pegs: [
@@ -124,7 +124,7 @@ const temple: LevelDef = {
   name: "Mountain Temple",
   board: "temple",
   orangeCount: 25,
-  shots: 10,
+  shots: 12,
   boatSpeed: 110,
   rings: [],
   pegs: [
@@ -155,7 +155,7 @@ const lanterns: LevelDef = {
   name: "Night Lanterns",
   board: "lanterns",
   orangeCount: 25,
-  shots: 10,
+  shots: 11,
   boatSpeed: 125,
   rings: LANTERN_RINGS,
   pegs: [

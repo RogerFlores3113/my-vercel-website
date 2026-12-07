@@ -1363,7 +1363,8 @@ a {
   .gm-toss-body { margin: 4px 4px 10px; font-size: 14px; line-height: 1.35; }
   .gm-toss-body--lost { font-size: 18px; }
   .gm-toss-rows { margin-bottom: 10px; font-size: 16px; }
-  .gm-toss-row { padding: 2px 0; }
+  /* Each row as one centred line ("Score 680"), not the two ends of the wide panel. */
+  .gm-toss-row { padding: 2px 0; justify-content: center; gap: 12px; }
   /* Wider panel with the buttons side by side, to save height. */
   .gm-toss.gm-menu { width: min(560px, 100%); padding-bottom: 2px; }
   .gm-toss .gm-menu-items { flex-direction: row; gap: 12px; }

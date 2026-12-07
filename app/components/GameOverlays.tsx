@@ -552,8 +552,8 @@ export function TossPanel({ panel, onAction, isTouch }: {
   if (panel.kind === "intro") {
     title = "Coconut Toss";
     body = isTouch
-      ? "Drag to aim, let go to toss. Light up every orange lantern peg before you run out of tosses. Land one in the leaf boat to get it back."
-      : "Aim with your mouse and click to toss. Light up every orange lantern peg before you run out of tosses. Land one in the leaf boat to get it back.";
+      ? "Tap to aim, tap again to toss (or drag). Light up every orange lantern peg before you run out of tosses. Catch one in the leaf boat to get it back."
+      : "Aim with your mouse and click to toss. Light up every orange lantern peg before you run out of tosses. Catch one in the leaf boat to get it back.";
     buttons = [["play", "Play"]];
   } else if (panel.kind === "won") {
     title = panel.last ? "All clear!" : "Board cleared!";
