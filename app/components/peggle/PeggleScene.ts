@@ -533,6 +533,27 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         c.putImageData(out, 0, 0);
         ct.refresh();
       }
+      // Fire Shot: an orange-hot copy of each outlined item (light pixels go
+      // yellow, mid tones orange, dark ones deep red; the outline stays).
+      for (const it of ALL_ITEMS) {
+        const base = `${this.itemTex(it)}-ol`, key = `${base}-fire`;
+        if (this.textures.exists(key) || !this.textures.exists(base)) continue;
+        const src = this.textures.get(base).getSourceImage() as HTMLCanvasElement;
+        const ct = this.textures.createCanvas(key, src.width, src.height);
+        if (!ct) continue;
+        const c = ct.context;
+        c.drawImage(src, 0, 0);
+        const d = c.getImageData(0, 0, src.width, src.height);
+        for (let i = 0; i < d.data.length; i += 4) {
+          if (d.data[i + 3] === 0) continue;
+          const l = (d.data[i] * 0.3 + d.data[i + 1] * 0.59 + d.data[i + 2] * 0.11) / 255;
+          if (l < 0.12) continue;
+          const [r, g, b] = l > 0.5 ? [255, 216, 74] : l > 0.28 ? [240, 122, 26] : [168, 52, 20];
+          d.data[i] = r; d.data[i + 1] = g; d.data[i + 2] = b;
+        }
+        c.putImageData(d, 0, 0);
+        ct.refresh();
+      }
       // A soft round light (white, stepped alpha): halos and the panda's backing, tinted.
       if (!this.textures.exists("pg-soft")) {
         const ct = this.textures.createCanvas("pg-soft", 32, 32);
@@ -611,8 +632,11 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       // backing, so busy board art (the temple moon) never sits right behind
       // it; the barrel hangs from just under its chin.
       const toLaunch = <T extends PhaserNS.GameObjects.GameObject>(o: T): T => { this.launchLayer.add(o); return o; };
-      this.discAlpha = ({ grove: 0.36, temple: 0.62, pond: 0.3, blossom: 0.3, maples: 0.36 } as Partial<Record<BoardArt, number>>)[this.level.board] ?? 0.5;
-      this.disc = toLaunch(this.add.image(PIVOT.x, PANDA_Y - 14, "pg-soft").setTint(0x0a0806).setAlpha(this.discAlpha).setScale(1.75).setDepth(29));
+      this.discAlpha = ({ grove: 0.36, temple: 0.62, pond: 0.4, blossom: 0.4, maples: 0.35 } as Partial<Record<BoardArt, number>>)[this.level.board] ?? 0.5;
+      // Light boards get a warm light backing instead of the dark disc.
+      const lightBoard = ["pond", "blossom", "maples"].includes(this.level.board);
+      this.disc = toLaunch(this.add.image(PIVOT.x, PANDA_Y - 14, "pg-soft").setTint(lightBoard ? 0xfff3dc : 0x0a0806)
+        .setAlpha(this.discAlpha).setScale(1.75).setDepth(29));
       this.panda = toLaunch(this.add.sprite(PIVOT.x, PANDA_Y, "pg-pd-sit-0")
         .setOrigin(PANDA_CX / PANDA_W, PANDA_FEET / PANDA_H).setDepth(30));
       this.panda.play("pg-sit");
@@ -1168,7 +1192,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       if (d.score) this.hudScore = scoreText;
       set(d.mult, `x${mult}`, "pg-hud-mult", ZONE_CSS[mult]);
       const left = this.orangeTotal - this.orangesHit;
-      set(d.left, L.mode === "wide" ? `${left} orange peg${left === 1 ? "" : "s"} left` : `${left}`, "pg-hud-left");
+      const longLeft = `${left} orange peg${left === 1 ? "" : "s"} left`;
+      const fits = !d.meterRect || this.textW("25 orange pegs left", L.ts) <= d.meterRect[2];
+      set(d.left, L.mode === "wide" ? (fits ? longLeft : `${left} left`) : `${left}`, "pg-hud-left", fits || L.mode !== "wide" ? undefined : "#f0b27a");
       const n = this.queue.length;
       set(d.shots, L.mode === "wide" ? `${n} left` : `${n}`, "pg-hud-shots");
       if (d.power) {
@@ -1245,7 +1271,13 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       };
       const secondTap = (p: PhaserNS.Input.Pointer) => {
         const l = this.lastTap;
-        return !!l && this.time.now - l.t <= SECOND_TAP_MS && l.aim === this.aimDeg && Math.hypot(p.x - l.x, p.y - l.y) <= 20;
+        if (!l || this.time.now - l.t > SECOND_TAP_MS || l.aim !== this.aimDeg) return false;
+        if (Math.hypot(p.x - l.x, p.y - l.y) <= 20) return true;
+        // Moving boards: a tap on the tapped peg where it is now counts too.
+        const t = this.tapTarget;
+        if (!t || t.popped) return false;
+        const [tx, ty] = this.toScreen(t.phys.x, t.phys.y);
+        return Math.hypot(p.x - tx, p.y - ty) <= 24;
       };
       this.input.on("pointermove", (p: PhaserNS.Input.Pointer) => {
         if (deps.isUiOpen() || this.state !== "aim") return;
@@ -1417,10 +1449,15 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       return true;
     }
 
+    /** Each ball's resting texture (the toss's item, outlined). */
+    private ballTexById = new Map<number, string>();
+    private ballTex(b: Ball) { return this.ballTexById.get(b.id) ?? `pg-item-${FALLBACK_ITEM.key}`; }
+
     private spawnBall(x: number, y: number, vx: number, vy: number): Ball {
       const b = addBall(this.world, x, y, vx, vy);
       const base = this.itemTex(this.shotItem);
       const tex = this.textures.exists(`${base}-ol`) ? `${base}-ol` : base;
+      this.ballTexById.set(b.id, tex);
       const im = this.toBoard(this.add.image(x, y, tex).setDepth(20));
       this.ballImgs.set(b.id, im);
       // A soft light under the flying item, so it reads on dark trunks too.
@@ -1572,7 +1609,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         if (!im || !b.alive) continue;
         im.setPosition(b.x, b.y);
         const burning = b.pierce > 0;
-        if (burning) im.setTint(0xff9a50); else if (im.isTinted) im.clearTint();
+        const want = burning ? `${this.ballTex(b)}-fire` : this.ballTex(b);
+        if (im.texture.key !== want && this.textures.exists(want)) im.setTexture(want);
         const halo = this.ballHalos.get(b.id);
         if (halo) {
           const want = burning ? 0xff6a1a : this.bounceArmed ? 0x7cc8ff : 0xfff3c4;

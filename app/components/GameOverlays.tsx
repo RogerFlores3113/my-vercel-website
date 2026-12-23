@@ -735,7 +735,7 @@ export function TossPanel({ panel, onAction, isTouch }: {
     if (panel.last) body = "You cleared every board.";
     const earned = Math.max(0, Math.min(3, panel.stars));
     const nextStar = earned < 3 && panel.nextStar != null
-      ? `Next star at ${fmt(panel.nextStar)} (${fmt(Math.max(0, panel.nextStar - panel.boardScore))} to go)`
+      ? `Next star: ${fmt(panel.nextStar)} board score` + (roomy ? ` (${fmt(Math.max(0, panel.nextStar - panel.boardScore))} to go)` : "")
       : null;
     extraTop = (
       <>
@@ -757,7 +757,10 @@ export function TossPanel({ panel, onAction, isTouch }: {
       extraBottom = (
         <div className="gm-toss-results-side">
           {lines.length > 0 && (
-            <ul className="gm-toss-styles" aria-label="Bonuses">
+            <p className="gm-toss-styles-cap" aria-hidden="true"><PxWords text="In your board score" fill="#b8ad8a" /></p>
+          )}
+          {lines.length > 0 && (
+            <ul className="gm-toss-styles" aria-label="In your board score">
               {lines.map((l) => (
                 <li key={l.name} aria-label={l.points > 0 ? `${l.name} +${fmt(l.points)}` : l.name}>
                   <PxWords text={l.name} />
@@ -771,7 +774,7 @@ export function TossPanel({ panel, onAction, isTouch }: {
               {totals.map(([k, v]) => (
                 <div key={k} className="gm-toss-row">
                   <dt aria-label={k}><PixelValue text={k} fill="#b8ad8a" outline={null} scale={1} className="gm-px" role="presentation" /></dt>
-                  <dd><PixelValue text={v} fill={k === "Total" ? "#f0dca0" : "#e6cfa6"} scale={1} /></dd>
+                  <dd>{k === "Total" ? <PixelValue text={v} scale={vs} /> : <PixelValue text={v} fill="#e6cfa6" scale={1} />}</dd>
                 </div>
               ))}
             </dl>

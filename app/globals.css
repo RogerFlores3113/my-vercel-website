@@ -1960,3 +1960,6 @@ a {
   .gm-toss-actions--3 { gap: 12px; }
   .gm-toss-rows { margin-bottom: 14px; }
 }
+
+/* The caption over the results card's bonus list: those lines are part of the board score. */
+.gm-toss-styles-cap { margin: 0 0 4px; line-height: 1; display: flex; justify-content: flex-start; }
