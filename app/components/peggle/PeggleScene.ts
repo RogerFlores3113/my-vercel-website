@@ -43,11 +43,18 @@ export type TrailBoard = {
 export type PegglePanel =
   | { kind: "intro" }
   | {
-      kind: "won"; board: string; boardScore: number; last: boolean; nextBoard?: string;
-      /** Stars this clear earned (1-3), the board's stars before it, and its best score now. */
+      kind: "won"; board: string; last: boolean; nextBoard?: string;
+      /**
+       * The board score: pegs, style shots and tosses left (10,000 each). Stars,
+       * Best and the trail score all count this; the bonus pot is extra.
+       */
+      boardScore: number;
+      /** Stars this clear earned (1-3), the board's stars before it, and its best board score now. */
       stars: number; prevStars: number; best: number; newBest: boolean;
-      /** The score that earns the next star (absent at 3 stars). Stars count the score before the bonus pot. */
+      /** The board score that earns the next star (absent at 3 stars). */
       nextStar?: number;
+      /** The bonus pot the last toss landed in (absent when none), and the total with it. */
+      potBonus?: number; total?: number;
       /** Style bonuses earned on the board ("Long Shot" and so on), in order. */
       styles: Array<{ name: string; points: number }>;
     }
