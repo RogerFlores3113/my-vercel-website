@@ -10,10 +10,12 @@
 import type * as PhaserNS from "phaser";
 import {
   BOARD_W, BOARD_H, WALL_L, WALL_R, STEP, PHYS,
-  addBall, advance, aimVelocity, createWorld, makeBoat, makePeg, predictPath, updateRings,
+  addBall, advance, aimVelocity, createWorld, makeBoat, makePeg, predictLongPath, predictPath, updateRings,
   type Ball, type Peg, type PhysEvent, type World,
 } from "./physics";
-import { LEVELS, multiplierFor, multiplierZones, type LevelDef } from "./levels";
+import { LEVELS, multiplierFor, multiplierZones, type BoardArt, type LevelDef } from "./levels";
+import { FIRE_TIME, OWL_GUIDE_T, OWL_SHOTS, POP_RADIUS, POWERS, type PowerKey } from "./powers";
+import { isUnlocked, readTrail, recordWin, starsFor, totalStars, trailScore, writeTrail, type TrailState } from "./trail";
 import { ALL_ITEMS, FALLBACK_ITEM, FREE_ITEM, itemForShot, type ShotItem } from "./items";
 import {
   rasterPixelText, platePixelText, TR, CREAM,
@@ -78,8 +80,6 @@ export type PeggleDeps = {
 
 const G = "/game/peggle";
 const SEEN_KEY = "rflor-coconut-toss-seen";
-/** Where the run stands ({ level, total }), so leaving and coming back resumes it. */
-const PROGRESS_KEY = "rflor-coconut-toss-progress";
 const PIVOT = { x: 192, y: 44 };          // barrel pivot (board space), just under the panda's chin
 const MUZZLE = 28;                         // ball spawn distance from the pivot
 const PANDA_Y = 50;                        // the seated panda's feet (board space)
@@ -90,6 +90,25 @@ const POT_VALUES = [10000, 25000, 100000, 25000, 10000];
 const FREE_BALL_SCORE = 1750;
 const SHOT_BONUS = 10000;
 const PEG_POINTS = { blue: 10, orange: 100, purple: 500, green: 10 } as const;
+/** Style shots: an orange lit this far (board units) from the toss's last new peg. */
+const LONG_SHOT_DIST = 220;
+/** Style shots: an orange lit within this long (s) of a wall bounce, touching nothing between. */
+const OFF_WALL_T = 0.6;
+/** Style shots: this many new pegs lit by one toss. */
+const PEG_PARTY = 25;
+const STYLE_POINTS = { long: 2500, wall: 1000, party: 5000 } as const;
+const STYLE_NAMES = { long: "Long Shot", wall: "Off the Wall", party: "Peg Party" } as const;
+/** Frame colours per board (body, highlight, node). */
+const FRAME_COLORS: Record<BoardArt, readonly [number, number, number]> = {
+  grove: [0x8e9a45, 0xc4c76d, 0x4c5624],
+  temple: [0x66704a, 0x9da47a, 0x383f26],
+  lanterns: [0x56603a, 0x8c9562, 0x2e3420],
+  pond: [0x7f9a6a, 0xb8cfa0, 0x445a38],
+  blossom: [0x9a6a58, 0xd6a291, 0x553226],
+  falls: [0x4f6a4a, 0x86a37c, 0x2a3a28],
+  maples: [0x9a6430, 0xd29a58, 0x52321a],
+  summit: [0x5a6078, 0x9aa2bc, 0x30344a],
+};
 // Panda frames: 68 x 68 source, columns >= 57 only hold wrapped tail pixels.
 const PANDA_W = 60, PANDA_H = 68, PANDA_SRC_W = 57;
 /** Ink centre column and feet row of the seated frames. */
@@ -108,17 +127,6 @@ const TOSSED_KEY = "rflor-coconut-toss-tossed";
 const isTouchLike = () =>
   window.matchMedia?.("(pointer: coarse)").matches || "ontouchstart" in window || window.innerWidth <= 820;
 
-function readProgress(): { level: number; total: number } | null {
-  try {
-    const v = JSON.parse(sessionStorage.getItem(PROGRESS_KEY) ?? "null");
-    if (v && Number.isFinite(v.level) && Number.isFinite(v.total)) return { level: v.level, total: v.total };
-  } catch { /* private mode or bad JSON */ }
-  return null;
-}
-function saveProgress(level: number, total: number) {
-  try { sessionStorage.setItem(PROGRESS_KEY, JSON.stringify({ level, total })); } catch { /* private mode */ }
-}
-
 type PegKind = "blue" | "orange" | "green" | "purple";
 type PegObj = {
   phys: Peg;
@@ -130,6 +138,10 @@ type PegObj = {
   img: PhaserNS.GameObjects.Image;
   glow: PhaserNS.GameObjects.Image | null;   // bricks: additive overlay when lit
   halo: PhaserNS.GameObjects.Image | null;   // soft light under a lit peg
+  /** Image scale at rest (big pegs are drawn larger). */
+  base: number;
+  /** Turns or slides (its image follows the physics every frame). */
+  moving: boolean;
 };
 type State = "intro" | "aim" | "flight" | "popping" | "bonus" | "done";
 type Layout = {
@@ -154,7 +166,20 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
   return class CoconutTossScene extends Phaser.Scene {
     // ── Run state ───────────────────────────────────────────────────────────
     private levelIndex = 0;
-    private runTotal = 0;
+    private trail!: TrailState;
+    /** Owl Eye: tosses left with the long guide. */
+    private owlShots = 0;
+    /** Bounce Back: this toss may still come back from the top once. */
+    private bounceArmed = false;
+    /** Style shots: where the toss's last new peg was lit, the last wall bounce per ball, and what this toss earned. */
+    private lastLitAt: { x: number; y: number } | null = null;
+    private wallAt = new Map<number, number>();
+    private shotStyles = new Set<keyof typeof STYLE_POINTS>();
+    /** Every style shot on this board, for the results card. */
+    private styles: Array<{ name: string; points: number }> = [];
+    private trailT = 0;
+    /** New pegs lit by this toss (Peg Party counts them). */
+    private shotNew = 0;
     private skipIntro = false;
     private level!: LevelDef;
     private world!: World;
@@ -233,6 +258,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       hint?: PhaserNS.GameObjects.Image;
       /** "Tap again to toss", in the hint's place while a tap's aim waits. */
       tapHint?: PhaserNS.GameObjects.Image;
+      /** The board's power: icon and name (the pair is centred on cx). */
+      power?: { icon: PhaserNS.GameObjects.Image; text: PhaserNS.GameObjects.Image; cx: number; gap: number };
     } = { side: [] };
     private hudDirty = true;
     private hudAt = 0;
@@ -252,12 +279,18 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       super({ key: COCONUT_TOSS_KEY });
     }
 
-    init(data: { level?: number; total?: number; skipIntro?: boolean }) {
-      // Entered from the grove (no level given): resume the run where it
-      // stood, at the start of that board.
-      const saved = data?.level === undefined ? readProgress() : null;
-      this.levelIndex = Math.max(0, Math.min(LEVELS.length - 1, data?.level ?? saved?.level ?? 0));
-      this.runTotal = data?.total ?? saved?.total ?? 0;
+    init(data: { level?: number; skipIntro?: boolean }) {
+      // Entered from the grove (no level given): open the board last played.
+      this.trail = readTrail(LEVELS.length);
+      const want = Math.max(0, Math.min(LEVELS.length - 1, data?.level ?? this.trail.current));
+      this.levelIndex = isUnlocked(this.trail, want) ? want : 0;
+      this.owlShots = 0;
+      this.bounceArmed = false;
+      this.lastLitAt = null;
+      this.wallAt = new Map();
+      this.shotStyles = new Set();
+      this.styles = [];
+      this.trailT = 0;
       this.skipIntro = Boolean(data?.skipIntro) || data?.level !== undefined;
       this.level = LEVELS[this.levelIndex];
       this.acc = 0;
@@ -302,7 +335,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     preload() {
       const img = (key: string, path: string) => { if (!this.textures.exists(key)) this.load.image(key, path); };
-      for (const b of ["grove", "temple", "lanterns"]) img(`pg-board-${b}`, `${G}/boards/${b}.png`);
+      img(`pg-board-${this.level.board}`, `${G}/boards/${this.level.board}.png`);
+      for (const pw of Object.values(POWERS)) img(`pg-power-${pw.key}`, pw.icon);
       for (const k of ["blue", "orange", "green", "purple"]) {
         img(`pg-peg-${k}`, `${G}/pegs/${k}.png`);
         img(`pg-brick-${k}`, `${G}/pegs/brick-${k}.png`);
@@ -564,7 +598,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       for (let i = 0; i < this.level.shots; i++) this.queue.push(itemForShot(i));
       this.regularShots = this.level.shots;
       this.choosePurple();
-      saveProgress(this.levelIndex, this.runTotal);
+      if (this.trail.current !== this.levelIndex) { this.trail.current = this.levelIndex; writeTrail(this.trail); }
 
       this.setupInput();
       this.layout();
@@ -593,7 +627,10 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       if (!seen && !this.skipIntro) {
         this.state = "intro";
         this.showPanel({ kind: "intro" });
-      } else this.state = "aim";
+      } else {
+        this.state = "aim";
+        this.time.delayedCall(300, () => { if (this.state === "aim" && !this.panelOpen) this.powerIntro(); });
+      }
       this.updateLauncher();
       for (const c of this.cameras.cameras) c.fadeIn(250, 0, 0, 0);
     }
@@ -603,12 +640,16 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.world = w;
       const L = this.level;
       L.pegs.forEach(d => {
-        const phys = makePeg({ x: d.x, y: d.y, shape: d.shape, angle: d.angle });
+        const phys = makePeg({ x: d.x, y: d.y, shape: d.shape, angle: d.angle, r: d.r });
         w.pegs.push(phys);
       });
       L.rings.forEach((r, i) => w.rings.push({
         cx: r.cx, cy: r.cy, r: r.r, omega: r.omega, phase: 0,
         pegIds: L.pegs.map((d, j) => (d.ring === i ? w.pegs[j].id : -1)).filter(id => id >= 0),
+      }));
+      (L.sliders ?? []).forEach((sd, i) => w.sliders.push({
+        dx: sd.dx, dy: sd.dy, omega: sd.omega, phase: sd.phase ?? 0,
+        pegs: L.pegs.flatMap((d, j) => (d.slide === i ? [{ id: w.pegs[j].id, bx: d.x, by: d.y }] : [])),
       }));
       w.boat = makeBoat({ speed: L.boatSpeed, amp: 140, phase: Math.random() * Math.PI * 2 });
 
@@ -626,14 +667,19 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       w.pegs.forEach((phys, i) => {
         const kind = kinds[i];
         const brick = phys.shape === "brick";
+        const base = brick ? 1 : phys.r / PHYS.pegR;
         const img = this.toBoard(this.add.image(phys.x, phys.y, brick ? `pg-brick-${kind}` : `pg-peg-${kind}`)
-          .setRotation(brick ? phys.angle : 0).setDepth(10));
+          .setRotation(brick ? phys.angle : 0).setDepth(10).setScale(base));
         let glow: PhaserNS.GameObjects.Image | null = null;
         if (brick) {
           glow = this.toBoard(this.add.image(phys.x, phys.y, `pg-brick-${kind}`)
             .setRotation(phys.angle).setDepth(10.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0).setVisible(false));
         }
-        const o: PegObj = { phys, kind, lit: false, popped: false, points: 0, litOrder: 0, img, glow, halo: null };
+        const d = L.pegs[i];
+        const o: PegObj = {
+          phys, kind, lit: false, popped: false, points: 0, litOrder: 0, img, glow, halo: null,
+          base, moving: d.ring !== undefined || d.slide !== undefined,
+        };
         this.pegs.push(o);
         this.pegById.set(phys.id, o);
       });
@@ -663,10 +709,11 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     private syncPegs() {
       for (const o of this.pegs) {
-        if (o.popped) continue;
+        if (o.popped || !o.moving) continue;
         o.img.setPosition(o.phys.x, o.phys.y);
         o.glow?.setPosition(o.phys.x, o.phys.y);
         o.halo?.setPosition(o.phys.x, o.phys.y);
+        if (o.phys.shape === "brick") { o.img.setRotation(o.phys.angle); o.glow?.setRotation(o.phys.angle); }
       }
     }
 
@@ -725,11 +772,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const L = this.L, f = this.frame;
       f.clear();
       const { bx, by, bw, bh } = L;
-      const [body, hi, node] = ({
-        grove: [0x8e9a45, 0xc4c76d, 0x4c5624],
-        temple: [0x66704a, 0x9da47a, 0x383f26],
-        lanterns: [0x56603a, 0x8c9562, 0x2e3420],
-      } as const)[this.level.board];
+      const [body, hi, node] = FRAME_COLORS[this.level.board];
       const t = Math.max(4, Math.round(3.5 * L.k));
       // A ring `th` px thick whose outer edge is `d` px outside the board.
       const ring = (d: number, th: number, col: number) => {
@@ -881,12 +924,14 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         const nameW = longestName(nameTs);
         const splitName = nameW > maxContent;
         const nameLineW = splitName ? Math.max(...LEVELS.map(l => this.textW(l.name, nameTs))) : nameW;
+        const iconS = ts * 1.25;
+        const powerW = 16 * iconS + 6 * ts + Math.max(...Object.values(POWERS).map(pw => this.textW(pw.name, ts)), this.textW("Owl Eye x3", ts));
         const contentW = Math.ceil(Math.min(maxContent, Math.max(
-          nameLineW, this.textW("25 lanterns left", ts), this.textW("000,000", big), (k < 1 ? 110 : 150) * ts)));
+          nameLineW, powerW, this.textW("25 lanterns left", ts), this.textW("000,000", big), (k < 1 ? 110 : 150) * ts)));
         const g1 = 8 * ts, g2 = 10 * ts;
         const mh = Math.max(6, Math.round(8 * ts));
         const contentH = capH(ts) + g1 + capH(big) + g1 + capH(big) + g2 + mh + g2 + capH(ts) + g1 + capH(nameTs)
-          + (splitName ? g1 + capH(nameTs) : 0);
+          + (splitName ? g1 + capH(nameTs) : 0) + g2 + Math.max(capH(ts), 16 * iconS);
         const rail = 17 * k;
         const aw = Math.ceil((contentW + 2 * pad) / k + 34), ah = Math.ceil((contentH + 2 * pad) / k + 34);
         const pw = aw * k, ph = ah * k;
@@ -911,6 +956,13 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           y += g1;
           side(this.uiText(cx, line(nameTs), `${this.levelIndex + 1}/${LEVELS.length}`, nameTs, { fill: "#d8cca4" }).setDepth(4));
         } else side(this.uiText(cx, line(nameTs), boardName, nameTs, { fill: "#d8cca4" }).setDepth(4));
+        y += g2;
+        const pc = y + Math.max(capH(ts), 16 * iconS) / 2;
+        this.hudDyn.power = {
+          icon: side(this.toUi(this.add.image(cx, Math.round(pc), `pg-power-${this.level.power}`).setScale(iconS).setDepth(4))),
+          text: side(this.uiText(cx, pc, "", ts, { key: "pg-hud-power", fill: "#b8f0a0" }, [0, 0.5]).setDepth(4)),
+          cx, gap: 6 * ts,
+        };
 
         // Desktop: the controls as a short list under the panel (or above it,
         // or on one line, where there is no room below).
@@ -951,10 +1003,27 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         const cx = L.bx + L.bw / 2;
         let y = L.by + L.bh + 18;
         if (below >= 30) {
-          this.keepHud(this.uiText(cx, y, boardName, ts, { fill: "#d8cca4" }).setDepth(4));
+          // The board name and its power on one line where they fit, else the power on a line of its own.
+          const pw = POWERS[this.level.power];
+          const gap = 6 * ts, iconW = 16 * ts;
+          const nameW = this.textW(boardName, ts), pwW = iconW + gap + this.textW("Owl Eye x3", ts);
+          const one = nameW + 18 * ts + pwW <= L.W - 20;
+          const nameX = one ? cx - (nameW + 18 * ts + pwW) / 2 + nameW / 2 : cx;
+          this.keepHud(this.uiText(nameX, y, boardName, ts, { fill: "#d8cca4" }).setDepth(4));
+          const two = !one && below >= 82;
+          if (one || two) {
+            const py = two ? y + 26 : y;
+            const pcx = one ? nameX + nameW / 2 + 18 * ts + pwW / 2 : cx;
+            this.hudDyn.power = {
+              icon: this.keepHud(this.toUi(this.add.image(pcx, py, `pg-power-${pw.key}`).setScale(ts).setDepth(4))),
+              text: this.keepHud(this.uiText(pcx, py, "", ts, { key: "pg-hud-power", fill: "#b8f0a0" }, [0, 0.5]).setDepth(4)),
+              cx: pcx, gap,
+            };
+            if (two) y += 26;
+          }
           y += 26;
         }
-        if (below >= 56) {
+        if (below >= y - (L.by + L.bh) + 12) {
           const ho = { fill: CREAM, maxWidth: Math.floor((L.W - 24) / 2), align: "center" as const };
           this.hudDyn.hint = this.keepHud(this.uiText(cx, y, this.touchUi ? TOUCH_HINT : DESKTOP_HINT_LINES.join(" · "), ts,
             ho, [0.5, 0.5]).setDepth(4));
@@ -1047,6 +1116,15 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       set(d.left, L.mode === "wide" ? `${left} lantern${left === 1 ? "" : "s"} left` : `${left}`, "pg-hud-left");
       const n = this.queue.length;
       set(d.shots, L.mode === "wide" ? `${n} left` : `${n}`, "pg-hud-shots");
+      if (d.power) {
+        const pw = POWERS[this.level.power];
+        const owl = pw.key === "owl" && this.owlShots > 0;
+        set(d.power.text, owl ? `${pw.name} x${this.owlShots}` : pw.name, "pg-hud-power", owl ? "#cfe8ff" : "#b8f0a0");
+        const iw = d.power.icon.displayWidth, tw = d.power.text.displayWidth;
+        const x0 = Math.round(d.power.cx - (iw + d.power.gap + tw) / 2);
+        d.power.icon.setX(Math.round(x0 + iw / 2));
+        d.power.text.setX(Math.round(x0 + iw + d.power.gap));
+      }
       // The strip always shows an item icon (the next one, or a coconut at 0).
       if (d.shotIcon) d.shotIcon.setTexture(this.itemTex(this.queue[0] ?? FALLBACK_ITEM)).setAlpha(n > 0 ? 1 : 0.5);
       // Meter: one cell per orange peg, coloured by multiplier zone; cells
@@ -1231,6 +1309,12 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.shotScore = 0;
       this.shotFreeScore = 0;
       this.shotHits = 0;
+      this.shotNew = 0;
+      this.shotStyles.clear();
+      this.lastLitAt = null;
+      this.wallAt.clear();
+      this.bounceArmed = false;
+      if (this.owlShots > 0) { this.owlShots--; this.hudDirty = true; }
       this.setLastTap(null);
       sfx("launch");
       this.markTossed();
@@ -1262,6 +1346,13 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       return b;
     }
 
+    private trailDot(x: number, y: number, burning: boolean) {
+      const d = this.toBoard(this.add.image(x, y, "pg-soft").setDepth(18)
+        .setTint(burning ? 0xff7a2a : 0xfff3c4).setAlpha(burning ? 0.75 : 0.32).setScale(burning ? 0.42 : 0.26));
+      if (burning) d.setBlendMode(Phaser.BlendModes.ADD);
+      this.tweens.add({ targets: d, alpha: 0, scale: 0.08, duration: burning ? 340 : 240, onComplete: () => d.destroy() });
+    }
+
     private removeBallImg(b: Ball) {
       const im = this.ballImgs.get(b.id);
       if (im) im.destroy();
@@ -1284,6 +1375,17 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.ghost.setVisible(false);
       if (this.state !== "aim" || !next || deps.isUiOpen()) return;
       const v = aimVelocity(this.aimDeg);
+      if (this.owlShots > 0) {
+        // Owl Eye: the whole flight, bounces and all, in a cool blue.
+        const lp = predictLongPath(this.world, m.x, m.y, v.vx, v.vy, OWL_GUIDE_T, 1 / 40);
+        for (let i = 2; i < lp.length; i++) {
+          const [x, y] = lp[i];
+          const fade = 1 - (i / lp.length) * 0.7;
+          this.guide.fillStyle(0x0c1424, 0.8 * fade).fillRect(Math.round(x) - 2, Math.round(y) - 2, 5, 5);
+          this.guide.fillStyle(0xbfe6ff, 0.95 * fade).fillRect(Math.round(x) - 1, Math.round(y) - 1, 3, 3);
+        }
+        return;
+      }
       const path = predictPath(this.world, m.x, m.y, v.vx, v.vy, 1.1, 1 / 40);
       const pts = path.points;
       for (let i = 2; i < pts.length; i++) {
@@ -1339,15 +1441,21 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.acc = res.acc;
       for (const e of res.events) this.onPhys(e);
 
-      // Sprites follow the simulation.
+      // Sprites follow the simulation, leaving a short trail.
+      this.trailT += dt;
+      const dropTrail = this.trailT >= 0.035;
+      if (dropTrail) this.trailT = 0;
       for (const b of this.world.balls) {
         const im = this.ballImgs.get(b.id);
         if (!im || !b.alive) continue;
         im.setPosition(b.x, b.y);
+        const burning = b.pierce > 0;
+        if (burning) im.setTint(0xffd0a0); else if (im.isTinted) im.clearTint();
+        if (dropTrail && this.state === "flight") this.trailDot(b.x, b.y, burning);
         im.rotation += (b.vx / b.r) * dt * this.timeScale * 0.6;
         this.ballHalos.get(b.id)?.setPosition(b.x, b.y);
       }
-      if (this.world.rings.length) this.syncPegs();
+      if (this.world.rings.length || this.world.sliders.length) this.syncPegs();
       const boat = this.world.boat;
       if (boat && this.boatImg) this.boatImg.setPosition(boat.x, boat.y + 6);
 
@@ -1364,13 +1472,20 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
 
     private onPhys(e: PhysEvent) {
       switch (e.type) {
+        case "wall":
+          this.wallAt.set(e.ball.id, this.world.t);
+          break;
         case "hit": {
           const o = this.pegById.get(e.peg.id);
-          if (o && !o.lit && !o.popped) this.light(o, e.ball);
+          if (o && !o.lit && !o.popped) {
+            if (e.ball.pierce > 0) sfx("burn", { n: this.shotNew });
+            this.light(o, e.ball);
+          }
+          if (e.ball.pierce <= 0) this.wallAt.delete(e.ball.id);
           else if (o && o.lit && e.speed > 60) {
             // A duller tick for a peg that is already lit, at the shot's current pitch.
             sfx("rehit", { n: Math.max(0, this.shotHits - 1) });
-            this.tweens.add({ targets: o.img, scale: 1.12, duration: 50, yoyo: true });
+            this.tweens.add({ targets: o.img, scale: o.base * 1.12, duration: 50, yoyo: true });
           }
           break;
         }
@@ -1389,6 +1504,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         case "lost": {
           this.removeBallImg(e.ball);
           if (this.festival) this.potLanding(e.ball.x);
+          else if (this.bounceArmed) this.bounceBack(e.ball);
           break;
         }
         case "stuck": {
@@ -1425,17 +1541,121 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       // A soft glow under a lit peg, so it reads as a lit lantern.
       const HALO: Record<PegKind, number> = { blue: 0x6ab8ff, orange: 0xffa040, purple: 0xd58cff, green: 0x8cff9a };
       o.halo = this.toBoard(this.add.image(o.phys.x, o.phys.y, "pg-soft").setTint(HALO[o.kind])
-        .setBlendMode(Phaser.BlendModes.ADD).setDepth(9.6).setAlpha(0).setScale(o.phys.shape === "brick" ? 1.3 : 0.9));
+        .setBlendMode(Phaser.BlendModes.ADD).setDepth(9.6).setAlpha(0).setScale(o.phys.shape === "brick" ? 1.3 : 0.9 * o.base));
       this.tweens.add({ targets: o.halo, alpha: 0.75, duration: 120 });
-      this.tweens.add({ targets: o.img, scale: 1.25, duration: 70, yoyo: true, ease: "Quad.easeOut" });
+      this.tweens.add({ targets: o.img, scale: o.base * 1.25, duration: 70, yoyo: true, ease: "Quad.easeOut" });
+      // Style shots (not while the festival pots are out).
+      this.shotNew++;
+      const { x, y } = o.phys;
+      if (!this.festival) {
+        if (o.kind === "orange") {
+          if (this.lastLitAt && Math.hypot(x - this.lastLitAt.x, y - this.lastLitAt.y) >= LONG_SHOT_DIST) this.style("long", x, y);
+          const wt = this.wallAt.get(ball.id);
+          if (wt !== undefined && this.world.t - wt <= OFF_WALL_T) this.style("wall", x, y);
+        }
+        if (this.shotNew === PEG_PARTY) this.style("party", x, y);
+      }
+      this.lastLitAt = { x, y };
       if (o.kind === "orange") {
         const before = mult;
         this.orangesHit++;
         const after = this.multiplier();
-        if (after > before) this.pulseMult();
+        if (after > before) {
+          this.pulseMult();
+          sfx("mult", { level: [2, 3, 5, 10].indexOf(after) });
+          this.popup(x, y - 18, `x${after}`, ZONE_CSS[after], this.L.ts * 1.5, 28, 900);
+        }
         if (this.orangesHit >= this.orangeTotal) this.startFestival();
-      } else if (o.kind === "green") this.split(ball);
+      } else if (o.kind === "green") this.power(o, ball);
       this.hudDirty = true;
+    }
+
+    // ── Powers (green pegs) ─────────────────────────────────────────────────
+    private power(o: PegObj, ball: Ball) {
+      const key: PowerKey = this.level.power;
+      this.fx("pg-sparkle", o.phys.x, o.phys.y, 1.8);
+      switch (key) {
+        case "split": this.split(ball); break;
+        case "pop": this.pepperPop(o, ball); break;
+        case "owl":
+          sfx("power");
+          this.owlShots = OWL_SHOTS;
+          this.banner("Owl Eye!", "#cfe8ff", { sub: `Long guide for ${OWL_SHOTS} tosses` });
+          break;
+        case "fire":
+          sfx("power");
+          if (ball.alive) ball.pierce = FIRE_TIME;
+          this.banner("Fire Shot!", "#ffb35c");
+          break;
+        case "bounce":
+          sfx("power");
+          this.bounceArmed = true;
+          this.banner("Bounce Back!", "#a8dcff", { sub: "A miss comes back once" });
+          break;
+      }
+      this.hudDirty = true;
+    }
+
+    /** Pepper Pop: a burst that lights every peg within reach. */
+    private pepperPop(o: PegObj, ball: Ball) {
+      sfx("pop");
+      this.shake(180, 0.007);
+      const { x, y } = o.phys;
+      this.fx("pg-burst", x, y, 2.4);
+      const ring = this.toBoard(this.add.graphics().setDepth(24));
+      const st = { r: 8, a: 1 };
+      this.tweens.add({
+        targets: st, r: POP_RADIUS, a: 0, duration: 380, ease: "Quad.easeOut",
+        onUpdate: () => {
+          ring.clear();
+          ring.lineStyle(4, 0xff7a3c, 0.9 * st.a).strokeCircle(x, y, st.r);
+          ring.lineStyle(2, 0xffe08a, st.a).strokeCircle(x, y, st.r - 3);
+        },
+        onComplete: () => ring.destroy(),
+      });
+      this.banner("Pepper Pop!", "#ff9a6a");
+      const near = this.pegs.filter(p => !p.lit && !p.popped && p !== o
+        && Math.hypot(p.phys.x - x, p.phys.y - y) <= POP_RADIUS);
+      near.sort((a, b) => Math.hypot(a.phys.x - x, a.phys.y - y) - Math.hypot(b.phys.x - x, b.phys.y - y));
+      for (const p of near) if (!p.lit && !p.popped) this.light(p, ball);
+    }
+
+    /** Bounce Back: a toss that fell off the bottom comes back from the top, once. */
+    private bounceBack(b: Ball) {
+      this.bounceArmed = false;
+      sfx("bounce");
+      const x = Math.max(30, Math.min(BOARD_W - 30, b.x));
+      this.fx("pg-splash", x, 500, 1.6);
+      const nb = this.spawnBall(x, 10, b.vx * 0.5, 90);
+      this.ballImgs.get(nb.id)?.setAlpha(0);
+      this.tweens.add({ targets: this.ballImgs.get(nb.id), alpha: 1, duration: 150 });
+      this.popup(x, 40, "Bounce Back!", "#a8dcff", this.L.ts, 18, 800);
+    }
+
+    /** Award a style shot (once per toss each). */
+    private style(kind: keyof typeof STYLE_POINTS, x: number, y: number) {
+      if (this.shotStyles.has(kind)) return;
+      this.shotStyles.add(kind);
+      const pts = STYLE_POINTS[kind];
+      this.score += pts;
+      this.shotScore += pts;
+      this.styles.push({ name: STYLE_NAMES[kind], points: pts });
+      sfx("style");
+      const L = this.L;
+      const [sx, sy] = this.toScreen(x, y - 16);
+      this.floatPlank(sx, sy, `${STYLE_NAMES[kind]} +${fmt(pts)}`, "#c4f4ff", L.mode === "wide" ? L.ts : 1, 30, 1200);
+      this.hudDirty = true;
+    }
+
+    private shake(ms: number, intensity: number) {
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+      this.boardCam.shake(ms, intensity);
+    }
+
+    /** The board's power, named once as the board opens. */
+    private powerIntro() {
+      const pw = POWERS[this.level.power];
+      this.banner(pw.name, "#b8f0a0", { sub: `Green peg: ${pw.blurb.toLowerCase()}`, hold: 1500 });
     }
 
     private pulseMult() {
@@ -1450,8 +1670,10 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       if (!ball.alive) return;
       const vx = Math.abs(ball.vx) < 40 ? (ball.vx >= 0 ? 60 : -60) : ball.vx;
       ball.vx = vx;
-      this.spawnBall(ball.x - Math.sign(vx) * 2, ball.y, -vx, ball.vy);
+      const nb = this.spawnBall(ball.x - Math.sign(vx) * 2, ball.y, -vx, ball.vy);
+      nb.pierce = ball.pierce;
       ball.x += Math.sign(vx) * 2;
+      sfx("split");
       this.banner("Coconut Split!", "#9be38f");
     }
 
@@ -1480,10 +1702,10 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       o.phys.active = false;
       const { x, y } = o.phys;
       const fxKey = o.kind === "orange" ? "pg-burst" : "pg-sparkle";
-      this.fx(fxKey, x, y, o.kind === "orange" ? 1.1 : 0.9);
+      this.fx(fxKey, x, y, (o.kind === "orange" ? 1.1 : 0.9) * o.base);
       const targets = [o.img, ...(o.glow ? [o.glow] : []), ...(o.halo ? [o.halo] : [])];
       this.tweens.add({
-        targets, scale: 1.4, alpha: 0, duration: 160,
+        targets, scale: `*=1.4`, alpha: 0, duration: 160,
         onComplete: () => { o.img.destroy(); o.glow?.destroy(); o.halo?.destroy(); },
       });
       if (popup && o.points > 0) {
@@ -1674,6 +1896,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       if (this.festival) return;
       this.festival = true;
       sfx("win");
+      this.shake(260, 0.008);
       this.time.delayedCall(450, () => { this.lastLantern = false; });
       this.banner("Lantern Festival", "#ffd27a", { big: true, sub: "Land in a bonus pot" });
       this.hop();
@@ -1775,6 +1998,7 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       const i = Math.max(0, Math.min(4, Math.floor((x - WALL_L) / potW)));
       const v = POT_VALUES[i];
       sfx("pot", { level: v >= 100000 ? 2 : v >= 25000 ? 1 : 0 });
+      if (v >= 100000) this.shake(220, 0.006);
       this.score += v;
       this.potFlash[i] = 1;
       const [sx, sy] = this.toScreen(WALL_L + potW * (i + 0.5), 462);
@@ -1806,13 +2030,18 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.hop();
       this.updateHud(true);
       const last = this.levelIndex >= LEVELS.length - 1;
-      const total = this.runTotal + this.score;
-      // A cleared board moves the run on: coming back starts the next board
-      // (or, after the last one, a fresh run).
-      saveProgress(last ? 0 : this.levelIndex + 1, last ? 0 : total);
+      const stars = starsFor(this.score, this.level.stars);
+      const r = recordWin(this.trail, this.levelIndex, this.score, stars);
+      // A cleared board moves the trail on: coming back opens the next board
+      // (after the last one, the first again).
+      r.state.current = last ? 0 : this.levelIndex + 1;
+      this.trail = r.state;
+      writeTrail(this.trail);
       this.showPanel({
-        kind: "won", board: this.level.name, boardScore: this.score, total, last,
+        kind: "won", board: this.level.name, boardScore: this.score, last,
         nextBoard: last ? undefined : LEVELS[this.levelIndex + 1].name,
+        stars, prevStars: r.prevStars, best: this.trail.best[this.levelIndex], newBest: r.newBest,
+        styles: this.styles,
       });
       // Draw the HUD once more after the panel is up, so both show the same score.
       this.time.delayedCall(60, () => this.updateHud(true));
@@ -1825,25 +2054,64 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         case "play":
           try { sessionStorage.setItem(SEEN_KEY, "1"); } catch { /* private mode */ }
           this.showPanel(null);
-          if (this.state === "intro") this.state = "aim";
+          if (this.state === "intro") { this.state = "aim"; this.powerIntro(); }
           break;
         case "next":
           this.showPanel(null);
-          this.restartAt(this.levelIndex + 1, this.runTotal + this.score);
+          this.restartAt(this.levelIndex + 1);
           break;
         case "retry":
           this.showPanel(null);
-          this.restartAt(this.levelIndex, this.runTotal);
+          this.restartAt(this.levelIndex);
           break;
         case "again":
           this.showPanel(null);
-          this.restartAt(0, 0);
+          this.restartAt(0);
           break;
         case "back":
           this.showPanel(null);
           this.goBack();
           break;
+        case "map":
+          sfx("whoosh");
+          this.openMap();
+          break;
+        case "close-map":
+          if (this.panelOpen?.kind !== "map" || !this.panelOpen.canClose) break;
+          this.showPanel(null);
+          if (this.state === "intro") this.state = "aim";
+          break;
+        default: {
+          const m = /^board:(\d+)$/.exec(a);
+          if (!m) break;
+          const i = Number(m[1]);
+          if (i < 0 || i >= LEVELS.length || !isUnlocked(this.trail, i)) break;
+          try { sessionStorage.setItem(SEEN_KEY, "1"); } catch { /* private mode */ }
+          this.showPanel(null);
+          this.restartAt(i);
+        }
       }
+    }
+
+    /** The trail map: every board, its power, stars and best score. */
+    private openMap() {
+      this.trail = readTrail(LEVELS.length);
+      const boards = LEVELS.map((L, i) => ({
+        name: L.name,
+        art: `${G}/boards/${L.board}.png`,
+        powerName: POWERS[L.power].name,
+        powerIcon: POWERS[L.power].icon,
+        unlocked: isUnlocked(this.trail, i),
+        cleared: this.trail.cleared[i],
+        stars: this.trail.stars[i],
+        best: this.trail.best[i],
+      }));
+      // A board still in play stays under the map; a finished one does not.
+      const canClose = this.state !== "done" && this.state !== "bonus";
+      this.showPanel({
+        kind: "map", boards, current: this.levelIndex,
+        trailScore: trailScore(this.trail), totalStars: totalStars(this.trail), canClose,
+      });
     }
 
     private fadeThen(fn: () => void) {
@@ -1852,8 +2120,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, fn);
     }
 
-    private restartAt(level: number, total: number) {
-      this.fadeThen(() => this.scene.restart({ level: Math.min(level, LEVELS.length - 1), total, skipIntro: true }));
+    private restartAt(level: number) {
+      this.fadeThen(() => this.scene.restart({ level: Math.min(level, LEVELS.length - 1), skipIntro: true }));
     }
 
     private goBack() {
@@ -1872,7 +2140,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         fire: () => this.fire(),
         state: () => ({
           state: this.state, level: this.levelIndex, board: this.level.name,
-          score: this.score, total: this.runTotal + this.score, shotScore: this.shotScore,
+          score: this.score, total: this.score, shotScore: this.shotScore,
+          power: this.level.power, owlShots: this.owlShots, bounceArmed: this.bounceArmed,
+          styles: this.styles.map(x => x.name), trail: { ...this.trail },
           hudScore: this.hudScore,
           shotsLeft: this.queue.length, queue: this.queue.map(q => q.key),
           orangesLeft: this.orangeTotal - this.orangesHit, orangeTotal: this.orangeTotal,
@@ -1894,7 +2164,28 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
           items: ALL_ITEMS.map(it => ({ key: it.key, loaded: this.textures.exists(`pg-item-${it.key}`) })),
         }),
         skipIntro: () => { if (this.state === "intro") this.onAction("play"); },
-        setLevel: (i: number) => this.restartAt(i, 0),
+        setLevel: (i: number) => this.restartAt(i),
+        /** Mark every board before `n` cleared (so all up to n are open). */
+        unlockTo: (n: number) => {
+          for (let i = 0; i < Math.min(n, LEVELS.length); i++) this.trail.cleared[i] = true;
+          writeTrail(this.trail);
+          return this.trail;
+        },
+        resetTrail: () => { try { localStorage.removeItem("rflor-coconut-toss-trail"); } catch { /* */ } },
+        /** Green pegs still on the board (board units). */
+        greens: () => this.pegs.filter(p => p.kind === "green" && !p.popped && !p.lit)
+          .map(o => ({ x: Math.round(o.phys.x), y: Math.round(o.phys.y) })),
+        /** Wake the board's power on the first ball in flight (as if it had hit a green peg). */
+        power: () => {
+          const b = this.world.balls.find(x => x.alive);
+          const g = this.pegs.find(p => p.kind === "green" && !p.popped);
+          if (!b || !g) return false;
+          this.light(g, b);
+          return true;
+        },
+        openMap: () => this.onAction("map"),
+        /** Show a style shot over the board (for a screenshot). */
+        styleDemo: () => this.style("long", 192, 260),
         clearAllButOne: (keep = 1, near?: { x: number; y: number }) => {
           const os = remaining();
           if (near) os.sort((a, b) => Math.hypot(a.phys.x - near.x, a.phys.y - near.y) - Math.hypot(b.phys.x - near.x, b.phys.y - near.y));
