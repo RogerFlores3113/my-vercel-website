@@ -12,7 +12,9 @@ export type SfxName =
   // Rooms
   | "jump" | "land" | "sign" | "whoosh" | "tick"
   // Coconut Toss
-  | "launch" | "peg" | "rehit" | "clear" | "catch" | "pot" | "zoom" | "win" | "lose";
+  | "launch" | "peg" | "rehit" | "clear" | "catch" | "pot" | "zoom" | "win" | "lose"
+  // Coconut Toss powers, style shots and the trail map
+  | "power" | "split" | "pop" | "burn" | "bounce" | "style" | "mult" | "star" | "button";
 
 /** Per-call details: `n` the peg hit's index in the shot, `i` a pop's index, `level` a pot's size (0-2). */
 export type SfxOpts = { n?: number; i?: number; level?: number };
@@ -87,6 +89,7 @@ const subs = new Set<(muted: boolean) => void>();
 const gate = new VoiceGate(10, {
   peg: 0.03, rehit: 0.05, clear: 0.025, tick: 0.05, land: 0.15, jump: 0.08, whoosh: 0.2,
   catch: 0.3, pot: 0.15, zoom: 1.2, win: 1, lose: 1,
+  power: 0.3, split: 0.2, pop: 0.3, burn: 0.04, bounce: 0.3, style: 0.25, mult: 0.3, star: 0.12, button: 0.06,
 });
 const devLog: string[] = [];
 
@@ -320,6 +323,54 @@ const RECIPES: Record<SfxName, Recipe> = {
   lose: { dur: 1.05, play: (c, out, t) => {
     [784, 659.25, 523.25, 392].forEach((f, k) =>
       tone(c, out, t, { at: k * 0.17, f0: f, dur: k === 3 ? 0.5 : 0.26, vol: 0.1, attack: 0.01 }));
+  } },
+  // A green peg's power wakes: a bright upward sweep with a sparkle on top.
+  power: { dur: 0.5, play: (c, out, t) => {
+    tone(c, out, t, { type: "triangle", f0: 330, f1: 990, dur: 0.28, vol: 0.11, attack: 0.02 });
+    [G5, C6, E6].forEach((f, k) => tone(c, out, t, { at: 0.16 + k * 0.05, f0: f, dur: 0.22, vol: 0.06 }));
+  } },
+  // Coconut Split: a crack and two notes that part.
+  split: { dur: 0.3, play: (c, out, t) => {
+    noise(c, out, t, { dur: 0.04, vol: 0.3, filter: "bandpass", f0: 1800, q: 2, attack: 0.002 });
+    tone(c, out, t, { at: 0.03, f0: E5, f1: C5, dur: 0.2, vol: 0.08 });
+    tone(c, out, t, { at: 0.03, f0: E5, f1: G5, dur: 0.2, vol: 0.08 });
+  } },
+  // Pepper Pop: a soft firecracker, a low thump under a noisy burst.
+  pop: { dur: 0.45, play: (c, out, t) => {
+    tone(c, out, t, { f0: 160, f1: 50, dur: 0.22, vol: 0.24 });
+    noise(c, out, t, { dur: 0.32, vol: 0.32, filter: "lowpass", f0: 3200, f1: 500, attack: 0.002 });
+    for (let k = 0; k < 4; k++) noise(c, out, t, { at: 0.06 + k * 0.05, dur: 0.02, vol: 0.12, filter: "highpass", f0: 2500 });
+  } },
+  // Fire Shot burning through a peg: a short hiss.
+  burn: { dur: 0.08, play: (c, out, t, o) => {
+    noise(c, out, t, { dur: 0.07, vol: 0.12, filter: "bandpass", f0: 1400 + Math.min(10, o.n ?? 0) * 120, q: 1.2 });
+  } },
+  // Bounce Back: the toss returns from the top, a springy rise.
+  bounce: { dur: 0.4, play: (c, out, t) => {
+    tone(c, out, t, { type: "triangle", f0: 220, f1: 660, dur: 0.18, vol: 0.13 });
+    tone(c, out, t, { at: 0.14, type: "triangle", f0: 440, f1: 880, dur: 0.18, vol: 0.09 });
+  } },
+  // A style shot: two quick bright notes.
+  style: { dur: 0.35, play: (c, out, t) => {
+    tone(c, out, t, { f0: G5, dur: 0.12, vol: 0.09 });
+    tone(c, out, t, { at: 0.08, f0: C6, dur: 0.24, vol: 0.09 });
+    tone(c, out, t, { at: 0.08, type: "triangle", f0: C7, dur: 0.1, vol: 0.025 });
+  } },
+  // The multiplier steps up: a short climbing triad.
+  mult: { dur: 0.35, play: (c, out, t, o) => {
+    const up = Math.pow(2, Math.min(4, o.level ?? 0) * 2 / 12);
+    [C5, E5, G5].forEach((f, k) => tone(c, out, t, { at: k * 0.05, type: "triangle", f0: f * up, dur: 0.16, vol: 0.08 }));
+  } },
+  // A star on the results card, one step higher for each (i = 0, 1, 2).
+  star: { dur: 0.4, play: (c, out, t, o) => {
+    const f = [C6, E6, G6][Math.max(0, Math.min(2, o.i ?? 0))];
+    tone(c, out, t, { f0: f, dur: 0.36, vol: 0.1, attack: 0.004 });
+    tone(c, out, t, { type: "triangle", f0: f * 2, dur: 0.1, vol: 0.03 });
+  } },
+  // A panel button: a soft wooden click.
+  button: { dur: 0.06, play: (c, out, t) => {
+    tone(c, out, t, { type: "triangle", f0: 520, f1: 340, dur: 0.05, vol: 0.16 });
+    noise(c, out, t, { dur: 0.02, vol: 0.08, filter: "bandpass", f0: 1200, q: 2 });
   } },
 };
 

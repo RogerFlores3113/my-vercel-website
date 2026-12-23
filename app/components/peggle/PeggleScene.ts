@@ -23,13 +23,41 @@ import { play as sfx } from "../sfx";
 
 export const COCONUT_TOSS_KEY = "coconut-toss";
 
+/** One board as the trail map shows it. */
+export type TrailBoard = {
+  name: string;
+  /** Board art URL (384 x 512, drawn small with pixelated scaling). */
+  art: string;
+  powerName: string;
+  /** Power icon URL (16 x 16). */
+  powerIcon: string;
+  unlocked: boolean;
+  cleared: boolean;
+  stars: number;
+  best: number;
+};
+
 /** Panels the scene asks React to show (window event "peggle-panel"). */
 export type PegglePanel =
   | { kind: "intro" }
-  | { kind: "won"; board: string; boardScore: number; total: number; last: boolean; nextBoard?: string }
-  | { kind: "lost"; board: string; score: number; left: number };
-/** What the panels and the back button send back (window event "peggle-action"). */
-export type PeggleAction = "play" | "next" | "retry" | "again" | "back";
+  | {
+      kind: "won"; board: string; boardScore: number; last: boolean; nextBoard?: string;
+      /** Stars this clear earned (1-3), the board's stars before it, and its best score now. */
+      stars: number; prevStars: number; best: number; newBest: boolean;
+      /** Style bonuses earned on the board ("Long Shot" and so on), in order. */
+      styles: Array<{ name: string; points: number }>;
+    }
+  | { kind: "lost"; board: string; score: number; left: number }
+  | {
+      kind: "map"; boards: TrailBoard[];
+      /** The board in play (highlighted). */
+      current: number;
+      trailScore: number; totalStars: number;
+      /** True when a board is in play under the map (a Close button returns to it). */
+      canClose: boolean;
+    };
+/** What the panels and the buttons send back (window event "peggle-action"). */
+export type PeggleAction = "play" | "next" | "retry" | "again" | "back" | "map" | "close-map" | `board:${number}`;
 
 export type PeggleDeps = {
   /** Resolved pixel font family (see loadPixelFont). */
