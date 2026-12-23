@@ -1308,6 +1308,7 @@ a {
   line-height: 1.4;
   color: #f5eecc;
   text-align: center;
+  text-wrap: balance;
 }
 
 .gm-toss-body--lost { font-size: 24px; } /* one short line on the lose card */
@@ -1320,6 +1321,53 @@ a {
 }
 
 .gm-toss .px-key--wide { font-size: 20px; }
+
+/* Desktop: the labels one step bigger, so they don't look lost on the wide keys. */
+@media (min-width: 521px) and (min-height: 481px) {
+  .gm-toss .px-key--wide { font-size: 24px; }
+}
+
+/* Results cards: the main key full width, the other two side by side. */
+.gm-toss-actions > .px-key--wide { justify-content: center; }
+.gm-toss-actions--3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+.gm-toss-actions--3 > :first-child { grid-column: 1 / -1; }
+.gm-toss-actions > .gm-toss-leave { grid-column: 1 / -1; align-self: center; }
+
+/* "Leave game": a quiet text button under the keys. */
+.gm-toss-leave {
+  display: block;
+  min-height: 36px;
+  margin: -6px auto 0;
+  padding: 6px 14px 4px;
+  border: 0;
+  background: none;
+  color: #cbbf9a;
+  font-family: var(--font-pixel), monospace;
+  font-size: 18px;
+  line-height: 1;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.gm-toss-leave:hover { color: #fff4d0; }
+.gm-toss-leave:focus-visible { outline: 3px solid #ffd98a; outline-offset: 2px; }
+
+/* "Next star at 95,000" under the stars. */
+.gm-toss-nextstar {
+  display: flex;
+  justify-content: center;
+  margin: -4px 0 10px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 16px;
+  color: #e6cfa6;
+}
 
 /* 2x plank (256x96) on small screens. */
 @media (max-width: 520px) {
@@ -1335,6 +1383,9 @@ a {
   .gm-toss-body--lost { font-size: 19px; }
   .gm-toss-rows { font-size: 18px; }
   .gm-toss .px-key--wide { font-size: 18px; }
+  .gm-toss-actions--3 { gap: 12px 10px; }
+  .gm-toss-actions--3 > .px-key--wide { padding-left: 8px; padding-right: 8px; }
+  .gm-toss-leave { font-size: 16px; }
 }
 
 .gm-toss-row {
@@ -1427,7 +1478,10 @@ a {
   100% { transform: scale(1); }
 }
 
+/* "New best!" sits before the Best number, so the Score and Best numbers
+   both end at the right edge and line up. */
 .gm-toss-row dd { align-items: center; gap: 10px; }
+.gm-toss-row dd > .gm-toss-newbest { order: -1; }
 
 .gm-toss-newbest {
   display: inline-flex;
@@ -1468,7 +1522,9 @@ a {
 .gm-toss.gm-toss--map {
   display: flex;
   flex-direction: column;
-  width: min(1180px, calc((100vw - 32px) / var(--tz, 1)));
+  width: min(1240px, calc((100vw - 32px) / var(--tz, 1)));
+  padding-left: 4px;
+  padding-right: 4px;
   max-height: calc((100dvh - 32px) / var(--tz, 1));
 }
 
@@ -1484,17 +1540,35 @@ a {
   align-content: start;
   gap: 10px;
   margin: 0 0 4px;
-  padding: 6px;
+  padding: 5px 4px;
   scrollbar-width: thin;
   scrollbar-color: #c9a66b rgba(0, 0, 0, 0.25);
 }
 
+/* A soft fade at the list's top or bottom edge, only while there is more to
+   scroll that way (has-above / has-below are set from the scroll position). */
+.gm-trail-list { --fade: 24px; }
+.gm-trail-list.has-above {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade), #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade), #000 100%);
+}
+.gm-trail-list.has-below {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--fade)), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--fade)), transparent 100%);
+}
+.gm-trail-list.has-above.has-below {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade), #000 calc(100% - var(--fade)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade), #000 calc(100% - var(--fade)), transparent 100%);
+}
+
 .gm-trail-card {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  scroll-margin: 24px 0;
+  gap: 7px;
   min-width: 0;
-  padding: 5px 6px;
+  padding: 5px;
   border: 3px solid #5a3a1c;
   background: rgba(16, 24, 12, 0.6);
   box-shadow: inset 0 0 0 2px rgba(255, 236, 190, 0.08), 0 3px 0 rgba(0, 0, 0, 0.35);
@@ -1534,8 +1608,8 @@ a {
 .gm-trail-thumb {
   position: relative;
   flex: none;
-  width: 96px;
-  height: 128px;
+  width: 78px;
+  height: 104px;
   border: 2px solid #2a1408;
   background: #1a1a12;
 }
@@ -1577,7 +1651,12 @@ a {
   color: #fff4d0;
 }
 
+/* The board number on the art's corner, so the name has the full width. */
 .gm-trail-num {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 1;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -1595,10 +1674,15 @@ a {
 .gm-trail-power {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   font-size: 14px;
   line-height: 1.1;
   color: #d4ecb4;
+}
+
+/* Desktop: the power name on one line. */
+@media (min-width: 521px) and (min-height: 501px) {
+  .gm-trail-power .gm-px-words { flex-wrap: nowrap; }
 }
 
 .gm-trail-power img {
@@ -1704,13 +1788,6 @@ a {
     padding: 6px;
   }
   .gm-trail-thumb { align-self: center; width: 72px; height: 96px; }
-  /* The board number in the card's corner, beside the art, so the name has the full width. */
-  .gm-trail-card { position: relative; }
-  .gm-trail-num { position: absolute; top: 6px; left: 6px; }
-  .gm-trail-list {
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
-    mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
-  }
   .gm-trail-info { gap: 5px; }
   .gm-trail-power,
   .gm-trail-best,
@@ -1718,8 +1795,9 @@ a {
   .gm-trail-power { gap: 4px; }
   .gm-trail-stars img { width: 18px; height: 18px; }
   .gm-trail-foot { zoom: 0.75; margin-bottom: 12px; }
-  .gm-menu-items.gm-trail-actions { flex-direction: column; gap: 12px; }
-  .gm-toss .gm-trail-actions > .px-key--wide { flex: none; width: 100%; }
+  /* The two keys side by side, so the list gets more room. */
+  .gm-menu-items.gm-trail-actions { gap: 10px; }
+  .gm-toss .gm-trail-actions > .px-key--wide { flex: 1 1 0; padding-left: 8px; padding-right: 8px; }
   .gm-toss-star { width: 48px; height: 48px; }
   .gm-toss-stars { gap: 10px; margin-bottom: 8px; }
   .gm-toss-styles { margin-bottom: 14px; padding: 4px 8px; }
@@ -1738,12 +1816,7 @@ a {
   }
   .gm-toss--map .gm-toss-banner { margin: -20px auto 0; }
   .gm-trail-list { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 5px; margin-bottom: 4px; }
-  .gm-trail-card { flex-direction: row; align-items: center; gap: 7px; padding: 5px; }
-  .gm-trail-num { position: static; }
-  .gm-trail-list {
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 6px), transparent 100%);
-    mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 6px), transparent 100%);
-  }
+  .gm-trail-card { flex-direction: row; align-items: flex-start; gap: 7px; padding: 5px; }
   .gm-trail-thumb { width: 60px; height: 80px; }
   .gm-trail-info { gap: 4px; zoom: 0.75; }
   .gm-trail-power,
@@ -1758,6 +1831,26 @@ a {
   .gm-toss-stars { gap: 8px; margin-bottom: 4px; }
   .gm-toss-styles { margin: -6px 8px 10px; padding: 3px 10px; zoom: 0.75; }
   .gm-toss-styles li { padding: 0; }
+}
+
+/* Landscape phones (under ~500px of height): a flat title (the sign's lower
+   board, no ropes), smaller art and shorter keys, so about one and a half
+   rows of cards show and the cut row reads as more to scroll. */
+@media (max-height: 500px) {
+  .gm-toss--map .gm-banner.gm-toss-banner {
+    width: 256px;
+    height: 34px;
+    padding: 2px 0 0;
+    margin: -12px auto 6px;
+    background-size: 256px 96px;
+    background-position: 0 -52px;
+  }
+  .gm-trail-list { --fade: 28px; }
+  .gm-trail-card { gap: 6px; padding: 4px; }
+  .gm-trail-thumb { width: 54px; height: 72px; }
+  .gm-trail-num { top: 5px; left: 5px; }
+  .gm-trail-foot { margin-bottom: 6px; }
+  .gm-toss .gm-trail-actions > .px-key--wide { padding-top: 3px; padding-bottom: 1px; font-size: 15px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1782,4 +1875,38 @@ a {
   .gm-toss-results .gm-toss-rows { margin: 0; }
   .gm-toss-results .gm-toss-styles { flex: 1 1 0; max-width: 300px; margin: 0; }
   .gm-toss-newbest { zoom: 0.75; }
+  /* Rows as a two-column grid, so the numbers start at the same x. */
+  .gm-toss-results .gm-toss-rows {
+    display: grid;
+    grid-template-columns: max-content max-content;
+    justify-content: center;
+    column-gap: 12px;
+  }
+  .gm-toss-results .gm-toss-row { display: contents; }
+  .gm-toss-results .gm-toss-row dt { align-self: center; justify-self: end; }
+  .gm-toss-results .gm-toss-row dd { padding: 2px 0; gap: 8px; }
+  /* Numbers start at the same x here, so the tag goes after the number. */
+  .gm-toss-row dd > .gm-toss-newbest { order: 0; }
+  .gm-toss-nextstar { margin: -2px 0 6px; zoom: 0.75; }
+  /* The keys and "Leave game" on one row. */
+  .gm-toss-actions--3 { display: flex; }
+  .gm-toss .gm-toss-actions { align-items: center; justify-content: center; }
+  .gm-toss--won .gm-toss-actions--1 > .px-key--wide { flex: 0 1 320px; }
+  .gm-toss-actions > .gm-toss-leave { flex: none; margin: 0; padding: 4px 6px 2px; font-size: 14px; }
+}
+
+/* Shorter desktop windows (1280x720 and the like): the 2x plank and tighter
+   spacing, so the results card with three keys fits the height. */
+@media (min-width: 521px) and (min-height: 481px) and (max-height: 820px) {
+  .gm-toss:not(.gm-toss--map) .gm-banner.gm-toss-banner {
+    width: 256px;
+    height: 96px;
+    padding-top: 42px;
+    margin: -22px auto 4px;
+    background-size: 256px 96px;
+  }
+  .gm-toss-star { width: 52px; height: 52px; }
+  .gm-toss .gm-toss-actions > .px-key--wide { padding-top: 7px; padding-bottom: 5px; }
+  .gm-toss-actions--3 { gap: 12px; }
+  .gm-toss-rows { margin-bottom: 14px; }
 }

@@ -3,7 +3,7 @@
 // React overlays drawn on top of the Phaser game: sign modals, ESC menu, touch controls.
 // Visual styling lives in globals.css under "GAME OVERLAYS" (pixel wood frame,
 // keycap buttons, stone touch buttons) so it matches the pixel art in the scene.
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { GITHUB_URL, LINKEDIN_URL, githubRepo } from "@/app/lib/socialLinks";
 import type { PegglePanel, PeggleAction } from "./peggle/PeggleScene";
 import { rasterPixelText, PIXEL_FONT_FALLBACK, TR } from "./pixelText";
@@ -506,7 +506,7 @@ export function MuteButton({ muted, onToggle, touch }: {
   muted: boolean; onToggle: () => void; touch: boolean; room?: boolean;
 }) {
   const style: React.CSSProperties = {
-    // Above the Coconut Toss panel backdrop (200): sound is what a player wants off on the win or lose screen.
+    // Above the sign modals' backdrop (hidden while a Coconut Toss panel is open; M still works).
     position: "fixed", zIndex: 210, touchAction: "manipulation",
     top: "calc(12px + env(safe-area-inset-top, 0px))",
     right: touch ? 66 : 12,
@@ -653,12 +653,32 @@ export function TossPanel({ panel, onAction, isTouch }: {
   panel: PegglePanel; onAction: (a: PeggleAction) => void; isTouch: boolean;
 }) {
   const firstRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  // The map list fades at an edge only while there is more to scroll that way.
+  const updateFades = useCallback(() => {
+    const l = listRef.current;
+    if (!l) return;
+    l.classList.toggle("has-above", l.scrollTop > 1);
+    l.classList.toggle("has-below", l.scrollTop + l.clientHeight < l.scrollHeight - 1);
+  }, []);
   useEffect(() => {
     const el = firstRef.current;
-    if (!el) return;
-    el.focus({ preventScroll: true });
-    if (el.classList.contains("gm-trail-card")) el.scrollIntoView({ block: "nearest" });
-  }, [panel]);
+    if (el) el.focus({ preventScroll: true });
+    const l = listRef.current;
+    if (!l) return;
+    // Open the map with whole cards in view: at the top (row 1 whole) when
+    // the current board's card fits there, else with that card in the middle.
+    l.scrollTop = 0;
+    const card = l.querySelector<HTMLElement>(".gm-trail-card.is-current");
+    if (card) {
+      const lr = l.getBoundingClientRect(), cr = card.getBoundingClientRect();
+      if (cr.bottom > lr.bottom) l.scrollTop = cr.top - lr.top - (l.clientHeight - cr.height) / 2;
+    }
+    updateFades();
+    const ro = new ResizeObserver(updateFades);
+    ro.observe(l);
+    return () => ro.disconnect();
+  }, [panel, updateFades]);
   const [zoom, setZoom] = useState(tossPanelZoom);
   useEffect(() => {
     const onResize = () => setZoom(tossPanelZoom());
@@ -694,17 +714,25 @@ export function TossPanel({ panel, onAction, isTouch }: {
   let buttons: Array<[PeggleAction, string]>;
   let extraTop: React.ReactNode = null;
   let extraBottom: React.ReactNode = null;
+  /** A quieter "Leave game" text button under the main ones (results cards). */
+  let leave = false;
   if (panel.kind === "intro") {
     title = "Coconut Toss";
-    body = (isTouch
-      ? "Tap to aim, tap again to toss (or drag). Light up every orange lantern peg before you run out of tosses. Catch one in the leaf boat to get it back."
-      : "Aim with your mouse and click to toss. Light up every orange lantern peg before you run out of tosses. Catch one in the leaf boat to get it back.")
-      + " Hit a green peg to use the board's power.";
+    body = (isTouch ? "Tap to aim, tap again to toss." : "Aim with the mouse, click to toss.")
+      + " Light up every orange lantern before your tosses run out."
+      + " Land in the leaf boat for a free toss. Green pegs use the board's power.";
     buttons = [["play", "Play"]];
   } else if (panel.kind === "won") {
     title = panel.last ? "All clear!" : "Board cleared!";
     if (panel.last) body = "You cleared every board.";
-    extraTop = <WonStars key={`${panel.board}:${panel.boardScore}`} earned={Math.max(0, Math.min(3, panel.stars))} />;
+    const earned = Math.max(0, Math.min(3, panel.stars));
+    const nextStar = earned < 3 && panel.nextStar != null ? `Next star at ${fmt(panel.nextStar)}` : null;
+    extraTop = (
+      <>
+        <WonStars key={`${panel.board}:${panel.boardScore}`} earned={earned} />
+        {nextStar && <p className="gm-toss-nextstar" aria-label={nextStar}><PxWords text={nextStar} fill="#e6cfa6" /></p>}
+      </>
+    );
     rows = [
       ["Score", fmt(panel.boardScore)],
       ["Best", fmt(panel.best), panel.newBest ? <span className="gm-toss-newbest" aria-label="New best!"><PixelValue text="New best!" fill="#2a1408" outline={null} scale={1} className="gm-px" role="presentation" /></span> : null],
@@ -722,9 +750,11 @@ export function TossPanel({ panel, onAction, isTouch }: {
         </ul>
       );
     }
+    const replay: Array<[PeggleAction, string]> = earned < 3 ? [["retry", "Replay board"]] : [];
     buttons = panel.last
-      ? [["map", "Trail map"], ["back", "Back to Grove"]]
-      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["map", "Trail map"]];
+      ? [["map", "Trail map"], ...replay]
+      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ...replay, ["map", "Trail map"]];
+    leave = true;
   } else if (panel.kind === "lost") {
     title = "Out of tosses";
     body = panel.left <= 3
@@ -732,14 +762,15 @@ export function TossPanel({ panel, onAction, isTouch }: {
       : `${panel.left} lanterns left`;
     rows = [["Score", fmt(panel.score)]];
     buttons = [["retry", `Retry ${panel.board}`], ["map", "Trail map"]];
+    leave = true;
   } else {
     title = "Trail Map";
-    buttons = panel.canClose ? [["close-map", "Back to board"], ["back", "Back to Grove"]] : [["back", "Back to Grove"]];
+    buttons = panel.canClose ? [["close-map", "Keep playing"], ["back", "Leave game"]] : [["back", "Leave game"]];
   }
   const isMap = panel.kind === "map";
   // Big screens grow the panel (see tossPanelZoom), but never past the window's
   // height: the map and the results card are the tall ones (CSS px at zoom 1).
-  const need = isMap ? 740 : panel.kind === "won" ? 730 : 560;
+  const need = isMap ? 740 : panel.kind === "won" ? 770 : 580;
   const fit = zoom > 1 && typeof window !== "undefined"
     ? Math.max(1, Math.min(zoom, Math.floor(((window.innerHeight - 24) / need) * 20) / 20))
     : zoom;
@@ -774,13 +805,14 @@ export function TossPanel({ panel, onAction, isTouch }: {
         )}
         {panel.kind === "map" && (
           <>
-            <div className="gm-trail-list">
+            <div className="gm-trail-list" ref={listRef} onScroll={updateFades}>
               {panel.boards.map((b, i) => {
                 const locked = !b.unlocked;
                 const stars = Math.max(0, Math.min(3, b.stars));
                 const best = b.best > 0 || b.cleared ? `Best ${fmt(b.best)}` : "Not played";
+                const needs = `Clear ${panel.boards[i - 1]?.name ?? `board ${i}`} first`;
                 const label = locked
-                  ? `Board ${i + 1}, ${b.name}: locked. Clear board ${i} first.`
+                  ? `Board ${i + 1}, ${b.name}: locked. ${needs}.`
                   : `Board ${i + 1}, ${b.name}. Power: ${b.powerName}. ${stars} of 3 stars. ${best}.`;
                 return (
                   <button key={i} type="button" disabled={locked} aria-label={label}
@@ -807,7 +839,7 @@ export function TossPanel({ panel, onAction, isTouch }: {
                         <PxWords text={b.powerName} fill="#d4ecb4" />
                       </span>
                       {locked ? (
-                        <PxWords text={`Clear board ${i} first`} fill="#ecd3a8" className="gm-trail-locked" />
+                        <PxWords text={needs} fill="#ecd3a8" className="gm-trail-locked" />
                       ) : (
                         <>
                           <span className="gm-trail-stars">
@@ -830,13 +862,18 @@ export function TossPanel({ panel, onAction, isTouch }: {
             })()}
           </>
         )}
-        <div className={`gm-menu-items${isMap ? " gm-trail-actions" : ""}`}>
+        <div className={`gm-menu-items${isMap ? " gm-trail-actions" : ` gm-toss-actions gm-toss-actions--${buttons.length}`}`}>
           {buttons.map(([a, label], i) => (
             <button key={a} ref={i === 0 && !(isMap && panel.boards[panel.current]?.unlocked) ? firstRef : undefined}
               onClick={() => send(a)} className="px-key px-key--wide">
               {label}
             </button>
           ))}
+          {leave && (
+            <button type="button" onClick={() => send("back")} className="gm-toss-leave">
+              Leave game
+            </button>
+          )}
         </div>
       </div>
     </div>

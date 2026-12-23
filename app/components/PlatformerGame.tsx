@@ -2465,22 +2465,25 @@ export function PlatformerGame() {
       {loadError && <GameLoader error />}
       {modal && <Modal modalId={modal} onClose={() => setModal(null)} isTouch={isTouch} />}
       {showEscMenu && <EscMenu onClose={() => setShowEscMenu(false)} muted={muted} onToggleMute={() => toggleMuted()} />}
-      {isTouch && !loading && !loadError && !modal && !showEscMenu && (
+      {/* While a Coconut Toss panel is open the top keys (pause, sound, "< Grove")
+          are hidden on every screen: on phones and on the wide map they sit on
+          the panel's frame. The panels carry their own way out, and M still
+          toggles sound. */}
+      {isTouch && !loading && !loadError && !modal && !showEscMenu && !tossPanel && (
         <TouchControls
           touchRef={touchRef}
           onPause={() => window.dispatchEvent(new CustomEvent("game-esc"))}
           roomControls={sceneKind === "room"}
         />
       )}
-      {!loading && !loadError && !modal && !showEscMenu && (
+      {!loading && !loadError && !modal && !showEscMenu && !tossPanel && (
         <MuteButton muted={muted} onToggle={() => toggleMuted()} touch={isTouch} room={sceneKind === "room"} />
       )}
-      {sceneKind === COCONUT_TOSS_KEY && !loading && (
+      {/* "< Grove" and "Map" over the board; hidden under a panel, which has its own "Leave game". */}
+      {sceneKind === COCONUT_TOSS_KEY && !loading && !tossPanel && (
         <div className="gm-toss-top">
           <TossBackButton onClick={() => window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "back" } }))} />
-          {!tossPanel && (
-            <TossMapButton onClick={() => { sfx("button"); window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "map" } })); }} />
-          )}
+          <TossMapButton onClick={() => { sfx("button"); window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "map" } })); }} />
         </div>
       )}
       {tossPanel && (
