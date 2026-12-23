@@ -621,7 +621,7 @@ function WonStars({ earned }: { earned: number }) {
   );
 }
 
-/** Style bonuses as at most four lines, repeats folded together ("Long Shot x2"). */
+/** Bonus lines (style shots, tosses left), repeats folded together ("Long Shot x2"). */
 function styleLines(styles: Array<{ name: string; points: number }>) {
   const by = new Map<string, { count: number; points: number }>();
   for (const s of styles) {
@@ -629,7 +629,7 @@ function styleLines(styles: Array<{ name: string; points: number }>) {
     e.count++; e.points += s.points;
     by.set(s.name, e);
   }
-  return [...by].slice(0, 4).map(([name, e]) => ({ name: e.count > 1 ? `${name} x${e.count}` : name, points: e.points }));
+  return [...by].slice(0, 5).map(([name, e]) => ({ name: e.count > 1 ? `${name} x${e.count}` : name, points: e.points }));
 }
 
 /**
@@ -667,12 +667,17 @@ export function TossPanel({ panel, onAction, isTouch }: {
     const l = listRef.current;
     if (!l) return;
     // Open the map with whole cards in view: at the top (row 1 whole) when
-    // the current board's card fits there, else with that card in the middle.
+    // the current board's card shows whole there, else scrolled so that card's
+    // row is the top row, whole, just below the top fade (the next row then
+    // peeks out under the bottom fade, which reads as more to scroll).
     l.scrollTop = 0;
     const card = l.querySelector<HTMLElement>(".gm-trail-card.is-current");
     if (card) {
+      const fade = parseFloat(getComputedStyle(l).getPropertyValue("--fade")) || 24;
       const lr = l.getBoundingClientRect(), cr = card.getBoundingClientRect();
-      if (cr.bottom > lr.bottom) l.scrollTop = cr.top - lr.top - (l.clientHeight - cr.height) / 2;
+      if (l.scrollHeight > l.clientHeight + 1 && cr.bottom > lr.bottom - fade) {
+        l.scrollTop = Math.max(0, cr.top - lr.top - fade);
+      }
     }
     updateFades();
     const ro = new ResizeObserver(updateFades);
@@ -711,6 +716,8 @@ export function TossPanel({ panel, onAction, isTouch }: {
   let title: string;
   let body: React.ReactNode = null;
   let rows: Array<[string, string, React.ReactNode?]> = [];
+  /** The bonus pot and the total with it, under the bonus list (won card, only with a pot). */
+  let totals: Array<[string, string]> = [];
   let buttons: Array<[PeggleAction, string]>;
   let extraTop: React.ReactNode = null;
   let extraBottom: React.ReactNode = null;
@@ -719,14 +726,17 @@ export function TossPanel({ panel, onAction, isTouch }: {
   if (panel.kind === "intro") {
     title = "Coconut Toss";
     body = (isTouch ? "Tap to aim, tap again to toss." : "Aim with the mouse, click to toss.")
-      + " Light up every orange lantern before your tosses run out."
-      + " Land in the leaf boat for a free toss. Green pegs use the board's power.";
+      + " Light every orange peg before your tosses run out."
+      + " Tosses left are worth 10,000 each."
+      + " The leaf boat gives a free toss. Green pegs use the board's power.";
     buttons = [["play", "Play"]];
   } else if (panel.kind === "won") {
     title = panel.last ? "All clear!" : "Board cleared!";
     if (panel.last) body = "You cleared every board.";
     const earned = Math.max(0, Math.min(3, panel.stars));
-    const nextStar = earned < 3 && panel.nextStar != null ? `Next star at ${fmt(panel.nextStar)} before the pot` : null;
+    const nextStar = earned < 3 && panel.nextStar != null
+      ? `Next star at ${fmt(panel.nextStar)} (${fmt(Math.max(0, panel.nextStar - panel.boardScore))} to go)`
+      : null;
     extraTop = (
       <>
         <WonStars key={`${panel.board}:${panel.boardScore}`} earned={earned} />
@@ -734,20 +744,39 @@ export function TossPanel({ panel, onAction, isTouch }: {
       </>
     );
     rows = [
-      ["Score", fmt(panel.boardScore)],
+      ["Board score", fmt(panel.boardScore)],
       ["Best", fmt(panel.best), panel.newBest ? <span className="gm-toss-newbest" aria-label="New best!"><PixelValue text="New best!" fill="#2a1408" outline={null} scale={1} className="gm-px" role="presentation" /></span> : null],
     ];
-    const lines = styleLines(panel.styles);
-    if (lines.length > 0) {
+    // The pot has its own row under the list (older scenes put it in the list).
+    const pot = panel.potBonus != null && panel.potBonus > 0 ? panel.potBonus : null;
+    const lines = styleLines(pot != null ? panel.styles.filter((x) => x.name !== "Bonus pot") : panel.styles);
+    if (pot != null) {
+      totals = [["Bonus pot", `+${fmt(pot)}`], ["Total", fmt(panel.total ?? panel.boardScore + pot)]];
+    }
+    if (lines.length > 0 || totals.length > 0) {
       extraBottom = (
-        <ul className="gm-toss-styles" aria-label="Style bonuses">
-          {lines.map((l) => (
-            <li key={l.name} aria-label={l.points > 0 ? `${l.name} +${fmt(l.points)}` : l.name}>
-              <PxWords text={l.name} />
-              {l.points > 0 && <PixelValue text={`+${fmt(l.points)}`} scale={1} className="gm-px" role="presentation" />}
-            </li>
-          ))}
-        </ul>
+        <div className="gm-toss-results-side">
+          {lines.length > 0 && (
+            <ul className="gm-toss-styles" aria-label="Bonuses">
+              {lines.map((l) => (
+                <li key={l.name} aria-label={l.points > 0 ? `${l.name} +${fmt(l.points)}` : l.name}>
+                  <PxWords text={l.name} />
+                  {l.points > 0 && <PixelValue text={`+${fmt(l.points)}`} scale={1} className="gm-px" role="presentation" />}
+                </li>
+              ))}
+            </ul>
+          )}
+          {totals.length > 0 && (
+            <dl className="gm-toss-rows gm-toss-totals">
+              {totals.map(([k, v]) => (
+                <div key={k} className="gm-toss-row">
+                  <dt aria-label={k}><PixelValue text={k} fill="#b8ad8a" outline={null} scale={1} className="gm-px" role="presentation" /></dt>
+                  <dd><PixelValue text={v} fill={k === "Total" ? "#f0dca0" : "#e6cfa6"} scale={1} /></dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
       );
     }
     const replay: Array<[PeggleAction, string]> = earned < 3 ? [["retry", "Replay board"]] : [];
@@ -757,9 +786,8 @@ export function TossPanel({ panel, onAction, isTouch }: {
     leave = true;
   } else if (panel.kind === "lost") {
     title = "Out of tosses";
-    body = panel.left <= 3
-      ? `So close! Just ${panel.left} lantern${panel.left === 1 ? "" : "s"} to go.`
-      : `${panel.left} lanterns left`;
+    const pegs = `${panel.left} orange peg${panel.left === 1 ? "" : "s"}`;
+    body = panel.left <= 3 ? `So close! Just ${pegs} to go.` : `${pegs} left`;
     rows = [["Score", fmt(panel.score)]];
     buttons = [["retry", `Retry ${panel.board}`], ["map", "Trail map"]];
     leave = true;
@@ -770,7 +798,7 @@ export function TossPanel({ panel, onAction, isTouch }: {
   const isMap = panel.kind === "map";
   // Big screens grow the panel (see tossPanelZoom), but never past the window's
   // height: the map and the results card are the tall ones (CSS px at zoom 1).
-  const need = isMap ? 740 : panel.kind === "won" ? 770 : 580;
+  const need = isMap ? 740 : panel.kind === "won" ? 880 : 580;
   const fit = zoom > 1 && typeof window !== "undefined"
     ? Math.max(1, Math.min(zoom, Math.floor(((window.innerHeight - 24) / need) * 20) / 20))
     : zoom;

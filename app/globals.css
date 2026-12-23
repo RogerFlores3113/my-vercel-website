@@ -1369,6 +1369,8 @@ a {
   color: #e6cfa6;
 }
 
+.gm-toss-nextstar .gm-px-words { justify-content: center; }
+
 /* 2x plank (256x96) on small screens. */
 @media (max-width: 520px) {
   .gm-banner.gm-toss-banner {
@@ -1517,6 +1519,12 @@ a {
 }
 
 .gm-toss-style-pts { color: #ffe27a; }
+.gm-toss-styles .gm-px-words { flex-wrap: nowrap; }
+
+/* The bonus pot and the total with it: under the bonus list, a notch quieter
+   than the board score (smaller values, softer colour). */
+.gm-toss-rows.gm-toss-totals { margin-top: -6px; }
+.gm-toss-totals .gm-toss-row { padding: 1px 0; }
 
 /* ── The Trail Map ── */
 .gm-toss.gm-toss--map {
@@ -1802,6 +1810,24 @@ a {
   .gm-toss-stars { gap: 10px; margin-bottom: 8px; }
   .gm-toss-styles { margin-bottom: 14px; padding: 4px 8px; }
   .gm-toss-newbest { zoom: 0.75; }
+  /* The results card: tighter, so stars, rows, bonuses, pot and three keys
+     fit a 360x740 screen without scrolling. */
+  .gm-toss--won .gm-banner.gm-toss-banner { margin-bottom: 2px; }
+  .gm-toss--won .gm-toss-star { width: 40px; height: 40px; }
+  .gm-toss--won .gm-toss-stars { margin-bottom: 6px; }
+  .gm-toss--won .gm-toss-nextstar { margin: -2px 0 6px; }
+  .gm-toss--won .gm-toss-rows { margin-bottom: 10px; }
+  .gm-toss--won .gm-toss-row { padding: 1px 0; }
+  .gm-toss--won .gm-toss-styles { margin: -4px 8px 10px; padding: 3px 8px; }
+  .gm-toss--won .gm-toss-styles li { padding: 0; }
+  .gm-toss--won .gm-toss-totals { margin-top: -4px; }
+  .gm-toss--won .gm-toss-actions > .px-key--wide { padding-top: 6px; padding-bottom: 4px; }
+  .gm-toss--won .gm-toss-actions--3 { gap: 10px; }
+  .gm-toss--won .gm-toss-leave { margin-top: -4px; }
+  /* Portrait map: the power, stars and best at the card's foot, so cards in
+     a row line up when one title takes two lines. */
+  .gm-trail-info { flex: 1 1 auto; }
+  .gm-trail-name { margin-bottom: auto; }
 }
 
 /* Short landscape phones: thin frame, four columns of compact cards, the
@@ -1829,7 +1855,7 @@ a {
   .gm-toss .gm-trail-actions > .px-key--wide { flex: 0 1 240px; width: auto; padding-top: 5px; padding-bottom: 3px; }
   .gm-toss-star { width: 40px; height: 40px; }
   .gm-toss-stars { gap: 8px; margin-bottom: 4px; }
-  .gm-toss-styles { margin: -6px 8px 10px; padding: 3px 10px; zoom: 0.75; }
+  .gm-toss-styles { margin: -6px 8px 10px; padding: 2px 8px; }
   .gm-toss-styles li { padding: 0; }
 }
 
@@ -1846,9 +1872,30 @@ a {
     background-position: 0 -52px;
   }
   .gm-trail-list { --fade: 28px; }
-  .gm-trail-card { gap: 6px; padding: 4px; }
-  .gm-trail-thumb { width: 54px; height: 72px; }
-  .gm-trail-num { top: 5px; left: 5px; }
+  /* Each card: the title and the power on a full-width line each, then the
+     small art beside the stars and best, so titles never wrap and the rows
+     line up (the info box's children join the card's grid). */
+  .gm-trail-card {
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr);
+    grid-template-areas: "name name" "power power" "thumb stars" "thumb best";
+    grid-template-rows: auto auto 1fr 1fr;
+    align-items: start;
+    gap: 3px 7px;
+    padding: 4px 5px;
+  }
+  .gm-trail-info { display: contents; zoom: 1; }
+  .gm-trail-thumb { grid-area: thumb; width: 48px; height: 64px; margin-top: 2px; }
+  .gm-trail-name { grid-area: name; zoom: 0.75; }
+  .gm-trail-name .gm-px-words,
+  .gm-trail-power .gm-px-words { flex-wrap: nowrap; }
+  .gm-trail-power { grid-area: power; zoom: 0.75; }
+  .gm-trail-stars { grid-area: stars; align-self: end; zoom: 0.75; }
+  .gm-trail-best { grid-area: best; align-self: start; margin-top: 3px; zoom: 0.75; }
+  .gm-trail-locked { grid-area: stars / stars / best / best; align-self: center; zoom: 0.75; }
+  /* The number as a chip before the title (the art sits lower here). */
+  .gm-trail-name { align-items: center; }
+  .gm-trail-num { position: static; min-width: 20px; padding: 1px 3px; }
   .gm-trail-foot { margin-bottom: 6px; }
   .gm-toss .gm-trail-actions > .px-key--wide { padding-top: 3px; padding-bottom: 1px; font-size: 15px; }
 }
@@ -1869,11 +1916,14 @@ a {
     align-items: center;
     justify-content: center;
     gap: 18px;
-    margin-bottom: 8px;
+    margin-bottom: 4px;
   }
   .gm-toss-results-main { flex: 0 1 auto; }
   .gm-toss-results .gm-toss-rows { margin: 0; }
-  .gm-toss-results .gm-toss-styles { flex: 1 1 0; max-width: 300px; margin: 0; }
+  .gm-toss-results-side { flex: 0 1 auto; display: flex; flex-direction: column; gap: 2px; }
+  .gm-toss-results .gm-toss-totals { margin-top: 0; }
+  .gm-toss-results .gm-toss-totals .gm-toss-row dd { padding: 0; }
+  .gm-toss-results .gm-toss-styles { margin: 0; }
   .gm-toss-newbest { zoom: 0.75; }
   /* Rows as a two-column grid, so the numbers start at the same x. */
   .gm-toss-results .gm-toss-rows {
