@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type * as PhaserNS from "phaser";
 import { GameLoader } from "./GameLoader";
 import { GITHUB_URL, LINKEDIN_URL } from "@/app/lib/socialLinks";
-import { Modal, EscMenu, TouchControls, TossPanel, TossBackButton, MuteButton } from "./GameOverlays";
+import { Modal, EscMenu, TouchControls, TossPanel, TossBackButton, TossMapButton, MuteButton } from "./GameOverlays";
 import { initSfx, isMuted, onMuteChange, play as sfx, toggleMuted } from "./sfx";
 import { makePeggleScene, COCONUT_TOSS_KEY, type PegglePanel } from "./peggle/PeggleScene";
 import {
@@ -2476,7 +2476,12 @@ export function PlatformerGame() {
         <MuteButton muted={muted} onToggle={() => toggleMuted()} touch={isTouch} room={sceneKind === "room"} />
       )}
       {sceneKind === COCONUT_TOSS_KEY && !loading && (
-        <TossBackButton onClick={() => window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "back" } }))} />
+        <div className="gm-toss-top">
+          <TossBackButton onClick={() => window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "back" } }))} />
+          {!tossPanel && (
+            <TossMapButton onClick={() => { sfx("button"); window.dispatchEvent(new CustomEvent("peggle-action", { detail: { action: "map" } })); }} />
+          )}
+        </div>
       )}
       {tossPanel && (
         <TossPanel

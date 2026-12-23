@@ -522,13 +522,22 @@ export function MuteButton({ muted, onToggle, touch }: {
   );
 }
 
-// ─── Coconut Toss: back button and panels ───────────────────────────────────────
+// ─── Coconut Toss: back button, map key and panels ──────────────────────────────
 // The scene draws the board; these are the DOM bits around it, in the same
 // keycap and wood-panel style as the pause menu.
 export function TossBackButton({ onClick }: { onClick: () => void }) {
   return (
     <button onClick={onClick} className="px-key gm-toss-back" aria-label="Back to the grove">
       <span aria-hidden="true">&lt;</span> Grove
+    </button>
+  );
+}
+
+/** "Map": opens the Trail Map, beside "< Grove". */
+export function TossMapButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button onClick={onClick} className="px-key gm-toss-back gm-toss-map" aria-label="Trail map">
+      Map
     </button>
   );
 }
@@ -578,17 +587,100 @@ function tossPanelZoom(): number {
   return k >= 1.95 ? 1.5 : 1;
 }
 
+const STAR_SRC = "/game/peggle/ui/star.png";
+const LOCK_SRC = "/game/peggle/ui/lock.png";
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+}
+
+// The results card's three stars: the earned ones light up one by one, each
+// with its own chime; with reduced motion they are all lit at once.
+function WonStars({ earned }: { earned: number }) {
+  const [reduced] = useState(prefersReducedMotion);
+  const [lit, setLit] = useState(() => (reduced ? earned : 0));
+  useEffect(() => {
+    if (reduced) {
+      if (earned > 0) sfx("star", { i: earned - 1 });
+      return;
+    }
+    const timers: number[] = [];
+    for (let i = 0; i < earned; i++) {
+      timers.push(window.setTimeout(() => { setLit(i + 1); sfx("star", { i }); }, 320 + i * 250));
+    }
+    return () => timers.forEach((t) => window.clearTimeout(t));
+  }, [earned, reduced]);
+  return (
+    <div className="gm-toss-stars" role="img" aria-label={`${earned} of 3 stars`}>
+      {[0, 1, 2].map((i) => (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img key={i} src={STAR_SRC} alt="" width={32} height={32}
+          className={`gm-toss-star${i < lit ? " is-lit" : ""}`} />
+      ))}
+    </div>
+  );
+}
+
+/** Style bonuses as at most four lines, repeats folded together ("Long Shot x2"). */
+function styleLines(styles: Array<{ name: string; points: number }>) {
+  const by = new Map<string, { count: number; points: number }>();
+  for (const s of styles) {
+    const e = by.get(s.name) ?? { count: 0, points: 0 };
+    e.count++; e.points += s.points;
+    by.set(s.name, e);
+  }
+  return [...by].slice(0, 4).map(([name, e]) => ({ name: e.count > 1 ? `${name} x${e.count}` : name, points: e.points }));
+}
+
+/**
+ * Pixel text that wraps like DOM text: one hard-pixel image per word in a
+ * wrapping row (DOM Pixelify at small sizes reads B as G and 5 as S; the
+ * rasteriser's hand-fixed glyphs do not).
+ */
+function PxWords({ text, fill = "#f5eecc", outline, className = "" }: {
+  text: string; fill?: string; outline?: string | null; className?: string;
+}) {
+  return (
+    <span className={`gm-px-words ${className}`}>
+      {text.split(/\s+/).filter(Boolean).map((w, i) => (
+        <PixelValue key={i} text={w} fill={fill} outline={outline} scale={1} className="gm-px" role="presentation" />
+      ))}
+    </span>
+  );
+}
+
 export function TossPanel({ panel, onAction, isTouch }: {
   panel: PegglePanel; onAction: (a: PeggleAction) => void; isTouch: boolean;
 }) {
   const firstRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { firstRef.current?.focus({ preventScroll: true }); }, [panel]);
+  useEffect(() => {
+    const el = firstRef.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (el.classList.contains("gm-trail-card")) el.scrollIntoView({ block: "nearest" });
+  }, [panel]);
   const [zoom, setZoom] = useState(tossPanelZoom);
   useEffect(() => {
     const onResize = () => setZoom(tossPanelZoom());
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+  const send = (a: PeggleAction) => { sfx("button"); onAction(a); };
+  // Escape on the map goes back to the board under it (before the page's own
+  // Escape handler, which would open the pause menu).
+  const closeMap = useEffectEvent(() => send("close-map"));
+  const escCloses = panel.kind === "map" && panel.canClose;
+  useEffect(() => {
+    if (!escCloses) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) closeMap();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [escCloses]);
   const fmt = (n: number) => n.toLocaleString("en-US");
   // Values a little under the title's size where there is room, else the HUD's small size.
   const roomy = typeof window !== "undefined" && window.innerWidth > 520 && window.innerHeight > 480;
@@ -598,51 +690,150 @@ export function TossPanel({ panel, onAction, isTouch }: {
   const ts = roomy ? 1.5 : 1;
   let title: string;
   let body: React.ReactNode = null;
-  let rows: Array<[string, string]> = [];
+  let rows: Array<[string, string, React.ReactNode?]> = [];
   let buttons: Array<[PeggleAction, string]>;
+  let extraTop: React.ReactNode = null;
+  let extraBottom: React.ReactNode = null;
   if (panel.kind === "intro") {
     title = "Coconut Toss";
-    body = isTouch
+    body = (isTouch
       ? "Tap to aim, tap again to toss (or drag). Light up every orange lantern peg before you run out of tosses. Catch one in the leaf boat to get it back."
-      : "Aim with your mouse and click to toss. Light up every orange lantern peg before you run out of tosses. Catch one in the leaf boat to get it back.";
+      : "Aim with your mouse and click to toss. Light up every orange lantern peg before you run out of tosses. Catch one in the leaf boat to get it back.")
+      + " Hit a green peg to use the board's power.";
     buttons = [["play", "Play"]];
   } else if (panel.kind === "won") {
     title = panel.last ? "All clear!" : "Board cleared!";
-    if (panel.last) body = "You cleared all three boards.";
-    rows = panel.total !== panel.boardScore
-      ? [["Board score", fmt(panel.boardScore)], ["Total score", fmt(panel.total)]]
-      : [["Score", fmt(panel.boardScore)]];
+    if (panel.last) body = "You cleared every board.";
+    extraTop = <WonStars key={`${panel.board}:${panel.boardScore}`} earned={Math.max(0, Math.min(3, panel.stars))} />;
+    rows = [
+      ["Score", fmt(panel.boardScore)],
+      ["Best", fmt(panel.best), panel.newBest ? <span className="gm-toss-newbest" aria-label="New best!"><PixelValue text="New best!" fill="#2a1408" outline={null} scale={1} className="gm-px" role="presentation" /></span> : null],
+    ];
+    const lines = styleLines(panel.styles);
+    if (lines.length > 0) {
+      extraBottom = (
+        <ul className="gm-toss-styles" aria-label="Style bonuses">
+          {lines.map((l) => (
+            <li key={l.name} aria-label={l.points > 0 ? `${l.name} +${fmt(l.points)}` : l.name}>
+              <PxWords text={l.name} />
+              {l.points > 0 && <PixelValue text={`+${fmt(l.points)}`} scale={1} className="gm-px" role="presentation" />}
+            </li>
+          ))}
+        </ul>
+      );
+    }
     buttons = panel.last
-      ? [["again", "Play again"], ["back", "Back to Grove"]]
-      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["back", "Back to Grove"]];
-  } else {
+      ? [["map", "Trail map"], ["back", "Back to Grove"]]
+      : [["next", panel.nextBoard ? `Next: ${panel.nextBoard}` : "Next board"], ["map", "Trail map"]];
+  } else if (panel.kind === "lost") {
     title = "Out of tosses";
     body = panel.left <= 3
       ? `So close! Just ${panel.left} lantern${panel.left === 1 ? "" : "s"} to go.`
       : `${panel.left} lanterns left`;
     rows = [["Score", fmt(panel.score)]];
-    buttons = [["retry", `Retry ${panel.board}`], ["back", "Back to Grove"]];
+    buttons = [["retry", `Retry ${panel.board}`], ["map", "Trail map"]];
+  } else {
+    title = "Trail Map";
+    buttons = panel.canClose ? [["close-map", "Back to board"], ["back", "Back to Grove"]] : [["back", "Back to Grove"]];
   }
+  const isMap = panel.kind === "map";
+  // Big screens grow the panel (see tossPanelZoom), but never past the window's
+  // height: the map and the results card are the tall ones (CSS px at zoom 1).
+  const need = isMap ? 740 : panel.kind === "won" ? 730 : 560;
+  const fit = zoom > 1 && typeof window !== "undefined"
+    ? Math.max(1, Math.min(zoom, Math.floor(((window.innerHeight - 24) / need) * 20) / 20))
+    : zoom;
+  const panelStyle = { ...(fit !== 1 ? { zoom: fit } : {}), "--tz": fit } as React.CSSProperties;
   return (
     <div className={`gm-backdrop gm-toss-backdrop${panel.kind === "intro" ? " gm-toss-backdrop--light" : ""}`}>
-      <div role="dialog" aria-modal="true" aria-labelledby="gm-toss-title" className="px-panel gm-menu gm-toss"
-        style={zoom !== 1 ? { zoom } : undefined}>
+      <div role="dialog" aria-modal="true" aria-labelledby="gm-toss-title"
+        className={`px-panel gm-menu gm-toss gm-toss--${panel.kind}`} style={panelStyle}>
         <div className="gm-banner gm-toss-banner">
           <h2 id="gm-toss-title" className="gm-title" aria-label={title}>
             <PixelValue text={title} fill="#2a1408" outline={null} scale={ts} className="gm-toss-title-px" role="presentation" />
           </h2>
         </div>
         {body && <p className={`gm-toss-body${panel.kind === "lost" ? " gm-toss-body--lost" : ""}`}>{body}</p>}
-        {rows.length > 0 && (
-          <dl className="gm-toss-rows">
-            {rows.map(([k, v]) => (
-              <div key={k} className="gm-toss-row"><dt>{k}</dt><dd><PixelValue text={v} scale={vs} /></dd></div>
-            ))}
-          </dl>
+        {(extraTop || rows.length > 0 || extraBottom) && (
+          <div className="gm-toss-results">
+            <div className="gm-toss-results-main">
+              {extraTop}
+              {rows.length > 0 && (
+                <dl className="gm-toss-rows">
+                  {rows.map(([k, v, tag]) => (
+                    <div key={k} className="gm-toss-row">
+                      <dt aria-label={k}><PixelValue text={k} fill="#cbbf9a" outline={null} scale={1} className="gm-px" role="presentation" /></dt>
+                      <dd><PixelValue text={v} scale={vs} />{tag}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </div>
+            {extraBottom}
+          </div>
         )}
-        <div className="gm-menu-items">
+        {panel.kind === "map" && (
+          <>
+            <div className="gm-trail-list">
+              {panel.boards.map((b, i) => {
+                const locked = !b.unlocked;
+                const stars = Math.max(0, Math.min(3, b.stars));
+                const best = b.best > 0 || b.cleared ? `Best ${fmt(b.best)}` : "Not played";
+                const label = locked
+                  ? `Board ${i + 1}, ${b.name}: locked. Clear board ${i} first.`
+                  : `Board ${i + 1}, ${b.name}. Power: ${b.powerName}. ${stars} of 3 stars. ${best}.`;
+                return (
+                  <button key={i} type="button" disabled={locked} aria-label={label}
+                    aria-current={i === panel.current ? "true" : undefined}
+                    ref={i === panel.current && !locked ? firstRef : undefined}
+                    onClick={() => send(`board:${i}`)}
+                    className={`gm-trail-card${i === panel.current ? " is-current" : ""}${locked ? " is-locked" : ""}`}>
+                    <span className="gm-trail-thumb">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={b.art} alt="" width={96} height={128} className="gm-trail-art" />
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      {locked && <img src={LOCK_SRC} alt="" width={32} height={32} className="gm-trail-lock" />}
+                    </span>
+                    <span className="gm-trail-info" aria-hidden="true">
+                      <span className="gm-trail-name">
+                        <span className="gm-trail-num">
+                          <PixelValue text={`${i + 1}`} fill="#2a1408" outline={null} scale={1} className="gm-px" role="presentation" />
+                        </span>
+                        <PxWords text={b.name} fill="#fff4d0" />
+                      </span>
+                      <span className="gm-trail-power">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={b.powerIcon} alt="" width={32} height={32} />
+                        <PxWords text={b.powerName} fill="#d4ecb4" />
+                      </span>
+                      {locked ? (
+                        <PxWords text={`Clear board ${i} first`} fill="#ecd3a8" className="gm-trail-locked" />
+                      ) : (
+                        <>
+                          <span className="gm-trail-stars">
+                            {[0, 1, 2].map((s) => (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img key={s} src={STAR_SRC} alt="" width={20} height={20} className={s < stars ? "is-lit" : undefined} />
+                            ))}
+                          </span>
+                          <PxWords text={best} fill="#ffe27a" className="gm-trail-best" />
+                        </>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {(() => {
+              const foot = `Trail score ${fmt(panel.trailScore)} · ${panel.totalStars} of ${panel.boards.length * 3} stars`;
+              return <p className="gm-trail-foot" aria-label={foot}><PxWords text={foot} /></p>;
+            })()}
+          </>
+        )}
+        <div className={`gm-menu-items${isMap ? " gm-trail-actions" : ""}`}>
           {buttons.map(([a, label], i) => (
-            <button key={a} ref={i === 0 ? firstRef : undefined} onClick={() => onAction(a)} className="px-key px-key--wide">
+            <button key={a} ref={i === 0 && !(isMap && panel.boards[panel.current]?.unlocked) ? firstRef : undefined}
+              onClick={() => send(a)} className="px-key px-key--wide">
               {label}
             </button>
           ))}

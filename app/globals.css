@@ -1243,12 +1243,17 @@ a {
    COCONUT TOSS (third scene)
    ============================================ */
 
-/* "< Grove": top-left, the same keycap as the pause button. */
-.gm-toss-back {
+/* "< Grove" and "Map": top-left, the same keycap as the pause button. */
+.gm-toss-top {
   position: fixed;
   top: calc(12px + env(safe-area-inset-top, 0px));
   left: 12px;
   z-index: 60;
+  display: flex;
+  gap: 10px;
+}
+
+.gm-toss-back {
   height: 48px;
   padding: 0 14px 2px 14px;
   font-size: 16px;
@@ -1377,4 +1382,404 @@ a {
   .gm-menu:not(.gm-toss) .gm-menu-items > .px-key--wide {
     width: auto; justify-content: center; padding-top: 6px; padding-bottom: 4px; font-size: 16px;
   }
+}
+
+/* Hard-pixel text images (see PixelValue / PxWords in GameOverlays.tsx). */
+.gm-px {
+  display: block;
+  flex: none;
+  image-rendering: pixelated;
+}
+
+.gm-px-words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 5px;
+  min-width: 0;
+}
+
+/* ── Results card: stars, the "New best!" tag and style bonuses ── */
+.gm-toss-stars {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  margin: 0 0 12px;
+}
+
+.gm-toss-star {
+  width: 64px;
+  height: 64px;
+  image-rendering: pixelated;
+  filter: grayscale(1) brightness(0.42);
+  opacity: 0.75;
+}
+
+.gm-toss-star.is-lit {
+  filter: drop-shadow(0 3px 0 rgba(20, 10, 4, 0.55));
+  opacity: 1;
+  animation: gm-star-pop 0.32s steps(4) both;
+}
+
+@keyframes gm-star-pop {
+  0%   { transform: scale(0.4); }
+  60%  { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+
+.gm-toss-row dd { align-items: center; gap: 10px; }
+
+.gm-toss-newbest {
+  display: inline-flex;
+  padding: 2px 4px;
+  border: 2px solid #2a1408;
+  background: #ffd98a;
+  color: #2a1408;
+  font-family: var(--font-pixel), monospace;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
+}
+
+.gm-toss-styles {
+  list-style: none;
+  margin: -8px 8px 18px;
+  padding: 6px 12px;
+  border: 2px solid rgba(42, 20, 8, 0.7);
+  background: rgba(10, 14, 8, 0.35);
+  font-family: var(--font-pixel), monospace;
+  font-size: 17px;
+  line-height: 1.2;
+  color: #f5eecc;
+}
+
+.gm-toss-styles li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 1px 0;
+}
+
+.gm-toss-style-pts { color: #ffe27a; }
+
+/* ── The Trail Map ── */
+.gm-toss.gm-toss--map {
+  display: flex;
+  flex-direction: column;
+  width: min(1180px, calc((100vw - 32px) / var(--tz, 1)));
+  max-height: calc((100dvh - 32px) / var(--tz, 1));
+}
+
+.gm-toss--map .gm-toss-banner { flex: none; }
+
+.gm-trail-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-content: start;
+  gap: 10px;
+  margin: 0 0 4px;
+  padding: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #c9a66b rgba(0, 0, 0, 0.25);
+}
+
+.gm-trail-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 3px solid #5a3a1c;
+  background: rgba(16, 24, 12, 0.6);
+  box-shadow: inset 0 0 0 2px rgba(255, 236, 190, 0.08), 0 3px 0 rgba(0, 0, 0, 0.35);
+  color: #f5eecc;
+  font-family: var(--font-pixel), monospace;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: filter 0.1s steps(2);
+}
+
+.gm-trail-card:hover:not(:disabled) {
+  filter: brightness(1.12);
+  transform: translateY(-2px);
+}
+
+.gm-trail-card:active:not(:disabled) { transform: translateY(1px); }
+
+.gm-trail-card:focus-visible {
+  outline: 3px solid #ffd98a;
+  outline-offset: 2px;
+}
+
+.gm-trail-card.is-current {
+  border-color: #ffd98a;
+  background: rgba(40, 46, 18, 0.7);
+  box-shadow: 0 0 0 2px #2a1408, 0 0 16px rgba(255, 217, 138, 0.45), inset 0 0 0 2px rgba(255, 236, 190, 0.12);
+}
+
+.gm-trail-card.is-locked {
+  cursor: default;
+  border-color: #3e2a16;
+  background: rgba(8, 10, 7, 0.62);
+}
+
+.gm-trail-thumb {
+  position: relative;
+  flex: none;
+  width: 96px;
+  height: 128px;
+  border: 2px solid #2a1408;
+  background: #1a1a12;
+}
+
+.gm-trail-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+.is-locked .gm-trail-art { filter: grayscale(0.85) brightness(0.42); }
+
+.gm-trail-lock {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  transform: translate(-50%, -50%);
+  image-rendering: pixelated;
+  filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.7));
+}
+
+.gm-trail-info {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.gm-trail-name {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 17px;
+  line-height: 1.15;
+  color: #fff4d0;
+}
+
+.gm-trail-num {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 0 3px;
+  background: #ffd98a;
+  color: #2a1408;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.is-locked .gm-trail-num { background: #a08a68; }
+
+.gm-trail-power {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.1;
+  color: #d4ecb4;
+}
+
+.gm-trail-power img {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  image-rendering: pixelated;
+}
+
+.gm-trail-stars { display: flex; gap: 3px; }
+
+.gm-trail-stars img {
+  width: 20px;
+  height: 20px;
+  filter: grayscale(1) brightness(0.42);
+  opacity: 0.8;
+}
+
+.gm-trail-stars img.is-lit { filter: none; opacity: 1; }
+
+.gm-trail-best { font-size: 14px; line-height: 1.1; color: #ffe27a; }
+
+.gm-trail-locked { font-size: 14px; line-height: 1.2; color: #e6cfa6; }
+
+.is-locked .gm-trail-name,
+.is-locked .gm-trail-power { color: #bfb393; }
+.is-locked .gm-trail-power img { opacity: 0.6; }
+
+.gm-trail-foot {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  margin: 0 0 10px;
+  font-family: var(--font-pixel), monospace;
+  font-size: 18px;
+  line-height: 1.2;
+  text-align: center;
+  color: #f5eecc;
+}
+
+.gm-menu-items.gm-trail-actions {
+  flex: none;
+  flex-direction: row;
+  justify-content: center;
+  gap: 16px;
+}
+
+.gm-toss .gm-trail-actions > .px-key--wide {
+  flex: 0 1 260px;
+  width: auto;
+  justify-content: center;
+  padding-top: 7px;
+  padding-bottom: 5px;
+}
+
+.gm-toss.gm-toss--map { padding-bottom: 8px; }
+
+.gm-trail-foot .gm-px-words { justify-content: center; }
+
+/* Sharp screens: the small lines at 3 device pixels per font pixel, so the
+   cards are more compact. */
+@media (min-resolution: 2dppx) {
+  .gm-trail-power,
+  .gm-trail-best,
+  .gm-trail-locked { zoom: 0.75; }
+}
+
+/* Shorter desktop windows: the 2x plank on the map, so two rows of cards fit. */
+@media (max-height: 860px) and (min-width: 521px) {
+  .gm-toss--map .gm-banner.gm-toss-banner {
+    width: 256px;
+    height: 96px;
+    padding-top: 42px;
+    margin: -22px auto 4px;
+    background-size: 256px 96px;
+  }
+}
+
+/* Narrower windows: fewer columns so each card keeps room for its text. */
+@media (max-width: 1100px) {
+  .gm-trail-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 900px) {
+  .gm-trail-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Phones: two columns of upright cards (art on top), the list scrolls inside
+   the panel and the keys stay put. */
+@media (max-width: 520px) {
+  .gm-toss.gm-toss--map {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+  .gm-toss--map .gm-toss-banner { margin-bottom: 4px; }
+  .gm-trail-list { gap: 8px; padding: 5px; }
+  .gm-trail-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px;
+  }
+  .gm-trail-thumb { align-self: center; width: 72px; height: 96px; }
+  /* The board number in the card's corner, beside the art, so the name has the full width. */
+  .gm-trail-card { position: relative; }
+  .gm-trail-num { position: absolute; top: 6px; left: 6px; }
+  .gm-trail-list {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
+  }
+  .gm-trail-info { gap: 5px; }
+  .gm-trail-power,
+  .gm-trail-best,
+  .gm-trail-locked { zoom: 0.75; }
+  .gm-trail-power { gap: 4px; }
+  .gm-trail-stars img { width: 18px; height: 18px; }
+  .gm-trail-foot { zoom: 0.75; margin-bottom: 12px; }
+  .gm-menu-items.gm-trail-actions { flex-direction: column; gap: 12px; }
+  .gm-toss .gm-trail-actions > .px-key--wide { flex: none; width: 100%; }
+  .gm-toss-star { width: 48px; height: 48px; }
+  .gm-toss-stars { gap: 10px; margin-bottom: 8px; }
+  .gm-toss-styles { margin-bottom: 14px; padding: 4px 8px; }
+  .gm-toss-newbest { zoom: 0.75; }
+}
+
+/* Short landscape phones: thin frame, four columns of compact cards, the
+   list scrolls inside, keys side by side. */
+@media (max-height: 480px) {
+  .gm-toss.gm-toss--map {
+    width: calc(100vw - 12px);
+    max-height: calc(100dvh - 12px);
+    border-width: 26px;
+    border-image-outset: 8px;
+    padding: 0 4px 0;
+  }
+  .gm-toss--map .gm-toss-banner { margin: -20px auto 0; }
+  .gm-trail-list { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 5px; margin-bottom: 4px; }
+  .gm-trail-card { flex-direction: row; align-items: center; gap: 7px; padding: 5px; }
+  .gm-trail-num { position: static; }
+  .gm-trail-list {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 6px), transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 6px), transparent 100%);
+  }
+  .gm-trail-thumb { width: 60px; height: 80px; }
+  .gm-trail-info { gap: 4px; zoom: 0.75; }
+  .gm-trail-power,
+  .gm-trail-best,
+  .gm-trail-locked { zoom: 1; }
+  .gm-trail-power { gap: 3px; }
+  .gm-trail-stars img { width: 20px; height: 20px; }
+  .gm-trail-foot { zoom: 0.75; margin-bottom: 8px; }
+  .gm-menu-items.gm-trail-actions { flex-direction: row; }
+  .gm-toss .gm-trail-actions > .px-key--wide { flex: 0 1 240px; width: auto; padding-top: 5px; padding-bottom: 3px; }
+  .gm-toss-star { width: 40px; height: 40px; }
+  .gm-toss-stars { gap: 8px; margin-bottom: 4px; }
+  .gm-toss-styles { margin: -6px 8px 10px; padding: 3px 10px; zoom: 0.75; }
+  .gm-toss-styles li { padding: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gm-toss-star.is-lit { animation: none; }
+  .gm-trail-card,
+  .gm-trail-card:hover:not(:disabled),
+  .gm-trail-card:active:not(:disabled) { transition: none; transform: none; }
+}
+
+/* Short landscape phones: the results card's stars and rows beside the
+   style bonuses, so the card fits in about 390px of height. */
+@media (max-height: 480px) {
+  .gm-toss.gm-toss--won { width: min(720px, 100%); }
+  .gm-toss-results {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    margin-bottom: 8px;
+  }
+  .gm-toss-results-main { flex: 0 1 auto; }
+  .gm-toss-results .gm-toss-rows { margin: 0; }
+  .gm-toss-results .gm-toss-styles { flex: 1 1 0; max-width: 300px; margin: 0; }
+  .gm-toss-newbest { zoom: 0.75; }
 }
