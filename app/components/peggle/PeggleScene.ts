@@ -1411,6 +1411,8 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       this.ballHalos.delete(b.id);
     }
 
+    private owlPath: { aim: number; at: number; pts: Array<[number, number]> } | null = null;
+
     private updateLauncher() {
       const a = this.aimDeg * Math.PI / 180;
       this.barrel.setRotation(-a);
@@ -1428,7 +1430,12 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
       if (this.owlShots > 0) {
         // Owl Eye: the whole flight, bounces and all, in a cool blue.
         // Dots spaced by distance (not time), shrinking and fading along the way.
-        const lp = predictLongPath(this.world, m.x, m.y, v.vx, v.vy, OWL_GUIDE_T, 1 / 120);
+        // Recomputed when the aim moves, and a few times a second where pegs move.
+        const now = this.time.now, moves = this.world.rings.length > 0 || this.world.sliders.length > 0;
+        if (!this.owlPath || this.owlPath.aim !== this.aimDeg || (moves && now - this.owlPath.at > 90)) {
+          this.owlPath = { aim: this.aimDeg, at: now, pts: predictLongPath(this.world, m.x, m.y, v.vx, v.vy, OWL_GUIDE_T, 1 / 120) };
+        }
+        const lp = this.owlPath.pts;
         let total = 0;
         for (let i = 1; i < lp.length; i++) total += Math.hypot(lp[i][0] - lp[i - 1][0], lp[i][1] - lp[i - 1][1]);
         let run = 0, next = 22;
