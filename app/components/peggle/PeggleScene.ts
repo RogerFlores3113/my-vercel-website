@@ -46,6 +46,8 @@ export type PegglePanel =
       kind: "won"; board: string; boardScore: number; last: boolean; nextBoard?: string;
       /** Stars this clear earned (1-3), the board's stars before it, and its best score now. */
       stars: number; prevStars: number; best: number; newBest: boolean;
+      /** The score that earns the next star (absent at 3 stars). Stars count the score before the bonus pot. */
+      nextStar?: number;
       /** Style bonuses earned on the board ("Long Shot" and so on), in order. */
       styles: Array<{ name: string; points: number }>;
     }
@@ -1380,9 +1382,9 @@ export function makePeggleScene(Phaser: typeof PhaserNS, deps: PeggleDeps) {
         const lp = predictLongPath(this.world, m.x, m.y, v.vx, v.vy, OWL_GUIDE_T, 1 / 40);
         for (let i = 2; i < lp.length; i++) {
           const [x, y] = lp[i];
-          const fade = 1 - (i / lp.length) * 0.7;
-          this.guide.fillStyle(0x0c1424, 0.8 * fade).fillRect(Math.round(x) - 2, Math.round(y) - 2, 5, 5);
-          this.guide.fillStyle(0xbfe6ff, 0.95 * fade).fillRect(Math.round(x) - 1, Math.round(y) - 1, 3, 3);
+          const fade = 1 - (i / lp.length) * 0.6;
+          this.guide.fillStyle(0x0c1424, 0.85 * fade).fillRect(Math.round(x) - 3, Math.round(y) - 3, 6, 6);
+          this.guide.fillStyle(0x9fdcff, fade).fillRect(Math.round(x) - 2, Math.round(y) - 2, 4, 4);
         }
         return;
       }
