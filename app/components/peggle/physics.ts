@@ -49,6 +49,8 @@ export type Ball = {
   alive: boolean;
   /** Stuck detection: where the ball was, and how long it has stayed near it. */
   anchorX: number; anchorY: number; anchorT: number;
+  /** Fire Shot: seconds left during which the ball burns through pegs (no bounce). */
+  pierce: number;
 };
 
 export type Peg = {
@@ -65,13 +67,19 @@ export type Peg = {
   hittable: boolean;
 };
 
-/** A group of round pegs turning around a centre. */
+/** A group of pegs turning around a centre (bricks turn to follow the circle). */
 export type Ring = {
   cx: number; cy: number; r: number;
   /** rad/s, positive = clockwise on screen. */
   omega: number;
   phase: number;
   pegIds: number[];
+};
+
+/** A group of pegs sliding back and forth together: base + (dx, dy) * sin(phase + omega t). */
+export type Slider = {
+  dx: number; dy: number; omega: number; phase: number;
+  pegs: Array<{ id: number; bx: number; by: number }>;
 };
 
 /** The leaf boat sliding along the bottom. */
@@ -92,6 +100,7 @@ export type World = {
   balls: Ball[];
   pegs: Peg[];
   rings: Ring[];
+  sliders: Slider[];
   boat: Boat | null;
   nextBallId: number;
 };
@@ -105,7 +114,7 @@ export type PhysEvent =
   | { type: "stuck"; ball: Ball };
 
 export function createWorld(): World {
-  return { t: 0, balls: [], pegs: [], rings: [], boat: null, nextBallId: 1 };
+  return { t: 0, balls: [], pegs: [], rings: [], sliders: [], boat: null, nextBallId: 1 };
 }
 
 let pegSeq = 1;
@@ -126,7 +135,7 @@ export function makePeg(o: {
 }
 
 export function addBall(w: World, x: number, y: number, vx: number, vy: number, r: number = PHYS.ballR): Ball {
-  const b: Ball = { id: w.nextBallId++, x, y, vx, vy, r, alive: true, anchorX: x, anchorY: y, anchorT: 0 };
+  const b: Ball = { id: w.nextBallId++, x, y, vx, vy, r, alive: true, anchorX: x, anchorY: y, anchorT: 0, pierce: 0 };
   w.balls.push(b);
   return b;
 }
@@ -161,8 +170,18 @@ export function updateBoat(b: Boat, t: number) {
 }
 
 export function updateRings(w: World) {
-  if (!w.rings.length) return;
+  if (!w.rings.length && !w.sliders.length) return;
   const byId = pegIndex(w);
+  for (const s of w.sliders) {
+    const a = s.phase + s.omega * w.t;
+    const k = Math.sin(a), kv = s.omega * Math.cos(a);
+    for (const q of s.pegs) {
+      const p = byId.get(q.id);
+      if (!p) continue;
+      p.x = q.bx + s.dx * k; p.y = q.by + s.dy * k;
+      p.vx = s.dx * kv; p.vy = s.dy * kv;
+    }
+  }
   for (const ring of w.rings) {
     const n = ring.pegIds.length;
     ring.pegIds.forEach((id, i) => {
@@ -171,6 +190,7 @@ export function updateRings(w: World) {
       const a = ring.phase + ring.omega * w.t + (i / n) * Math.PI * 2;
       p.x = ring.cx + ring.r * Math.cos(a);
       p.y = ring.cy + ring.r * Math.sin(a);
+      if (p.shape === "brick") p.angle = a + Math.PI / 2;
       // d/dt of the position: omega x r.
       p.vx = -ring.r * ring.omega * Math.sin(a);
       p.vy = ring.r * ring.omega * Math.cos(a);
@@ -199,8 +219,11 @@ function resolve(b: Ball, nx: number, ny: number, pen: number, ovx: number, ovy:
   let tx = rvx - vn * nx, ty = rvy - vn * ny;
   // A dead-centre hit leaves no sideways speed, and the ball would bounce
   // straight up and down on a column of pegs: give it a small sideways nudge.
+  // The nudge depends only on where the contact happens, so the long aim
+  // guide (Owl Eye) flies exactly the path the real toss will.
   if (-vn > PHYS.nudgeMinClosing && tx * tx + ty * ty < PHYS.nudgeBelow * PHYS.nudgeBelow) {
-    const kick = (Math.random() < 0.5 ? -1 : 1) * (PHYS.nudgeMin + Math.random() * (PHYS.nudgeMax - PHYS.nudgeMin));
+    const h = Math.abs(Math.round(b.x * 8) * 73856093 ^ Math.round(b.y * 8) * 19349663);
+    const kick = (h & 1 ? -1 : 1) * (PHYS.nudgeMin + ((h >> 1) % 1000) / 1000 * (PHYS.nudgeMax - PHYS.nudgeMin));
     tx += -ny * kick;
     ty += nx * kick;
   }
@@ -269,11 +292,14 @@ export function step(w: World, dt: number = STEP, events: PhysEvent[] = []): Phy
     }
     if (b.y - b.r < 0 && b.vy < 0) { b.y = b.r; b.vy = -b.vy * PHYS.restWall; }
 
-    // Pegs and bricks.
+    // Pegs and bricks. A burning ball (Fire Shot) passes through the ones
+    // that count, lighting them; posts still bounce it.
+    if (b.pierce > 0) b.pierce = Math.max(0, b.pierce - dt);
     for (const p of w.pegs) {
       if (!p.active) continue;
       const c = contact(b.x, b.y, b.r, p);
       if (!c) continue;
+      if (b.pierce > 0 && p.hittable) { events.push({ type: "hit", ball: b, peg: p, speed: 0 }); continue; }
       const speed = resolve(b, c.nx, c.ny, c.pen, p.vx, p.vy, PHYS.restPeg, PHYS.tangentKeep);
       if (p.hittable) events.push({ type: "hit", ball: b, peg: p, speed });
     }
@@ -348,7 +374,7 @@ export type PathPrediction = {
 /**
  * The aim guide: a ghost ball flown from (x, y) with (vx, vy) until it first
  * touches a peg, brick or the boat (side walls bounce it), or `maxT` seconds
- * pass. Pegs are taken where they are now. Samples every `every` seconds.
+ * pass. Turning and sliding pegs move on as it flies. Samples every `every` seconds.
  */
 export function predictPath(
   w: World, x: number, y: number, vx: number, vy: number, maxT = 1.1, every = 1 / 30, r: number = PHYS.ballR,
@@ -356,14 +382,22 @@ export function predictPath(
   const points: Array<[number, number]> = [[x, y]];
   let t = 0, nextSample = every;
   const boat = w.boat;
+  // Moving pegs keep moving while the ghost flies (in a copy, so the real
+  // pegs stay put), so the guide shows where a moving peg will be met.
+  const moving = w.rings.length > 0 || w.sliders.length > 0;
+  const ghost: World | null = moving
+    ? { ...w, balls: [], pegs: w.pegs.map(p => ({ ...p })), rings: w.rings, sliders: w.sliders }
+    : null;
+  const pegs = ghost ? ghost.pegs : w.pegs;
   while (t < maxT) {
+    if (ghost) { ghost.t += STEP; updateRings(ghost); }
     vy += PHYS.gravity * STEP;
     x += vx * STEP;
     y += vy * STEP;
     t += STEP;
     if (x - r < WALL_L) { x = WALL_L + r; if (vx < 0) vx = -vx * PHYS.restWall; }
     else if (x + r > WALL_R) { x = WALL_R - r; if (vx > 0) vx = -vx * PHYS.restWall; }
-    for (const p of w.pegs) {
+    for (const p of pegs) {
       if (!p.active) continue;
       if (contact(x, y, r, p)) { points.push([x, y]); return { points, hit: { x, y, pegId: p.id } }; }
     }
@@ -378,4 +412,31 @@ export function predictPath(
     if (t >= nextSample) { points.push([x, y]); nextSample += every; }
   }
   return { points, hit: null };
+}
+
+/**
+ * The long aim guide (Owl Eye): a ghost ball flown through a copy of the
+ * world, bouncing off pegs, for up to `maxT` seconds or until it leaves the
+ * board or lands in the boat. Moving pegs keep moving in the copy.
+ */
+export function predictLongPath(
+  w: World, x: number, y: number, vx: number, vy: number, maxT = 2.4, every = 1 / 30, r: number = PHYS.ballR,
+): Array<[number, number]> {
+  const pegs = w.pegs.map(p => ({ ...p }));
+  const ghost: World = {
+    t: w.t, balls: [], pegs, rings: w.rings.map(g => ({ ...g })),
+    sliders: w.sliders.map(s => ({ ...s })), boat: w.boat ? { ...w.boat } : null, nextBallId: 1,
+  };
+  const b = addBall(ghost, x, y, vx, vy, r);
+  const points: Array<[number, number]> = [[x, y]];
+  let t = 0, next = every;
+  const ev: PhysEvent[] = [];
+  while (t < maxT && b.alive) {
+    step(ghost, STEP, ev);
+    ev.length = 0;
+    t += STEP;
+    if (t >= next) { points.push([b.x, b.y]); next += every; }
+  }
+  points.push([b.x, b.y]);
+  return points;
 }

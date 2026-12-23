@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   PHYS, STEP, WALL_L, WALL_R, LOST_Y,
-  addBall, aimVelocity, createWorld, makeBoat, makePeg, predictPath, step,
+  addBall, aimVelocity, createWorld, makeBoat, makePeg, predictPath, predictLongPath, step, updateRings,
   type PhysEvent, type World,
 } from "./physics";
 
@@ -228,5 +228,59 @@ describe("Coconut Toss physics", () => {
     expect(free.points.length).toBeGreaterThan(20);
     // The prediction does not touch the world.
     expect(w.balls.length).toBe(0);
+  });
+});
+
+describe("expansion mechanics", () => {
+  it("slides pegs back and forth together", () => {
+    const w = createWorld();
+    const p = makePeg({ x: 100, y: 200 });
+    w.pegs.push(p);
+    w.sliders.push({ dx: 40, dy: 0, omega: Math.PI, phase: 0, pegs: [{ id: p.id, bx: 100, by: 200 }] });
+    w.t = 0.5;
+    updateRings(w);
+    expect(p.x).toBeCloseTo(140, 5);
+    expect(p.y).toBe(200);
+    expect(Math.abs(p.vx)).toBeLessThan(1e-6);
+  });
+
+  it("turns ring bricks to follow the circle", () => {
+    const w = createWorld();
+    const p = makePeg({ x: 0, y: 0, shape: "brick" });
+    w.pegs.push(p);
+    w.rings.push({ cx: 100, cy: 100, r: 40, omega: 0, phase: 0, pegIds: [p.id] });
+    updateRings(w);
+    expect(p.x).toBeCloseTo(140, 5);
+    expect(p.angle).toBeCloseTo(Math.PI / 2, 5);
+  });
+
+  it("lets a burning ball pass through pegs, lighting them", () => {
+    const w = createWorld();
+    const p = makePeg({ x: 100, y: 120 });
+    w.pegs.push(p);
+    const b = addBall(w, 100, 90, 0, 200);
+    b.pierce = 1;
+    const ev: PhysEvent[] = [];
+    for (let i = 0; i < 120; i++) step(w, STEP, ev);
+    expect(ev.some(e => e.type === "hit")).toBe(true);
+    expect(b.y).toBeGreaterThan(130);
+    expect(b.vy).toBeGreaterThan(0);
+  });
+
+  it("flies the long guide exactly as the real ball goes", () => {
+    const mk = () => {
+      const w = createWorld();
+      for (let i = 0; i < 6; i++) w.pegs.push(makePeg({ id: 900 + i, x: 120 + i * 30, y: 180 + (i % 2) * 40 }));
+      return w;
+    };
+    const ghostPts = predictLongPath(mk(), 150, 60, 40, 200, 1.5, 1 / 30);
+    const w = mk();
+    const b = addBall(w, 150, 60, 40, 200);
+    let t = 0, next = 1 / 30;
+    const pts: Array<[number, number]> = [[150, 60]];
+    while (t < 1.5 && b.alive) { step(w, STEP); t += STEP; if (t >= next) { pts.push([b.x, b.y]); next += 1 / 30; } }
+    pts.push([b.x, b.y]);
+    expect(ghostPts.length).toBe(pts.length);
+    ghostPts.forEach(([x, y], i) => { expect(x).toBeCloseTo(pts[i][0], 6); expect(y).toBeCloseTo(pts[i][1], 6); });
   });
 });
