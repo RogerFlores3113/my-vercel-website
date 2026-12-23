@@ -726,7 +726,7 @@ export function TossPanel({ panel, onAction, isTouch }: {
     title = panel.last ? "All clear!" : "Board cleared!";
     if (panel.last) body = "You cleared every board.";
     const earned = Math.max(0, Math.min(3, panel.stars));
-    const nextStar = earned < 3 && panel.nextStar != null ? `Next star at ${fmt(panel.nextStar)}` : null;
+    const nextStar = earned < 3 && panel.nextStar != null ? `Next star at ${fmt(panel.nextStar)} before the pot` : null;
     extraTop = (
       <>
         <WonStars key={`${panel.board}:${panel.boardScore}`} earned={earned} />

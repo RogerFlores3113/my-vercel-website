@@ -39,7 +39,7 @@ export type LevelDef = {
   board: BoardArt;
   /** What a green peg does on this board. */
   power: PowerKey;
-  /** Board scores for the second and third star (clearing it is the first). */
+  /** Board scores (before the bonus pot) for the second and third star (clearing it is the first). */
   stars: readonly [number, number];
   pegs: PegDef[];
   rings: RingDef[];
@@ -154,7 +154,7 @@ const grove: LevelDef = {
   name: "Bamboo Grove",
   board: "grove",
   power: "split",
-  stars: [55000, 95000],
+  stars: [35000, 65000],
   orangeCount: 20,
   shots: 13,
   boatSpeed: 95,
@@ -177,9 +177,9 @@ const temple: LevelDef = {
   name: "Mountain Temple",
   board: "temple",
   power: "pop",
-  stars: [50000, 90000],
+  stars: [30000, 60000],
   orangeCount: 25,
-  shots: 12,
+  shots: 13,
   boatSpeed: 110,
   rings: [],
   pegs: [
@@ -210,7 +210,7 @@ const lanterns: LevelDef = {
   name: "Night Lanterns",
   board: "lanterns",
   power: "owl",
-  stars: [55000, 95000],
+  stars: [30000, 55000],
   orangeCount: 25,
   shots: 11,
   boatSpeed: 125,
@@ -238,7 +238,7 @@ const pond: LevelDef = {
   name: "Lotus Pond",
   board: "pond",
   power: "bounce",
-  stars: [55000, 95000],
+  stars: [30000, 55000],
   orangeCount: 22,
   shots: 12,
   boatSpeed: 105,
@@ -264,8 +264,8 @@ const blossom: LevelDef = {
   name: "Cherry Bridge",
   board: "blossom",
   power: "fire",
-  stars: [60000, 100000],
-  orangeCount: 22,
+  stars: [30000, 58000],
+  orangeCount: 24,
   shots: 12,
   boatSpeed: 115,
   rings: [],
@@ -298,7 +298,7 @@ const falls: LevelDef = {
   name: "Misty Falls",
   board: "falls",
   power: "split",
-  stars: [60000, 100000],
+  stars: [30000, 55000],
   orangeCount: 25,
   shots: 11,
   boatSpeed: 120,
@@ -328,7 +328,7 @@ const maples: LevelDef = {
   name: "Maple Hollow",
   board: "maples",
   power: "pop",
-  stars: [60000, 100000],
+  stars: [30000, 55000],
   orangeCount: 25,
   shots: 11,
   boatSpeed: 125,
@@ -356,7 +356,7 @@ const summit: LevelDef = {
   name: "Snowy Summit",
   board: "summit",
   power: "fire",
-  stars: [60000, 105000],
+  stars: [30000, 58000],
   orangeCount: 25,
   shots: 11,
   boatSpeed: 135,

@@ -374,7 +374,7 @@ export type PathPrediction = {
 /**
  * The aim guide: a ghost ball flown from (x, y) with (vx, vy) until it first
  * touches a peg, brick or the boat (side walls bounce it), or `maxT` seconds
- * pass. Pegs are taken where they are now. Samples every `every` seconds.
+ * pass. Turning and sliding pegs move on as it flies. Samples every `every` seconds.
  */
 export function predictPath(
   w: World, x: number, y: number, vx: number, vy: number, maxT = 1.1, every = 1 / 30, r: number = PHYS.ballR,
@@ -382,14 +382,22 @@ export function predictPath(
   const points: Array<[number, number]> = [[x, y]];
   let t = 0, nextSample = every;
   const boat = w.boat;
+  // Moving pegs keep moving while the ghost flies (in a copy, so the real
+  // pegs stay put), so the guide shows where a moving peg will be met.
+  const moving = w.rings.length > 0 || w.sliders.length > 0;
+  const ghost: World | null = moving
+    ? { ...w, balls: [], pegs: w.pegs.map(p => ({ ...p })), rings: w.rings, sliders: w.sliders }
+    : null;
+  const pegs = ghost ? ghost.pegs : w.pegs;
   while (t < maxT) {
+    if (ghost) { ghost.t += STEP; updateRings(ghost); }
     vy += PHYS.gravity * STEP;
     x += vx * STEP;
     y += vy * STEP;
     t += STEP;
     if (x - r < WALL_L) { x = WALL_L + r; if (vx < 0) vx = -vx * PHYS.restWall; }
     else if (x + r > WALL_R) { x = WALL_R - r; if (vx > 0) vx = -vx * PHYS.restWall; }
-    for (const p of w.pegs) {
+    for (const p of pegs) {
       if (!p.active) continue;
       if (contact(x, y, r, p)) { points.push([x, y]); return { points, hit: { x, y, pegId: p.id } }; }
     }

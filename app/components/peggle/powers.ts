@@ -15,11 +15,11 @@ export type PowerDef = {
 const DIR = "/game/peggle/powers";
 
 export const POWERS: Record<PowerKey, PowerDef> = {
-  split: { key: "split", name: "Coconut Split", blurb: "The toss splits in two", icon: `${DIR}/split.png` },
+  split: { key: "split", name: "Coconut Split", blurb: "Splits your toss in two", icon: `${DIR}/split.png` },
   pop: { key: "pop", name: "Pepper Pop", blurb: "Lights every peg nearby", icon: `${DIR}/pop.png` },
-  owl: { key: "owl", name: "Owl Eye", blurb: "A long aim guide for 3 tosses", icon: `${DIR}/owl.png` },
+  owl: { key: "owl", name: "Owl Eye", blurb: "Shows a long aim guide for 3 tosses", icon: `${DIR}/owl.png` },
   fire: { key: "fire", name: "Fire Shot", blurb: "Burns straight through pegs", icon: `${DIR}/fire.png` },
-  bounce: { key: "bounce", name: "Bounce Back", blurb: "A missed toss comes back once", icon: `${DIR}/bounce.png` },
+  bounce: { key: "bounce", name: "Bounce Back", blurb: "Saves one missed toss", icon: `${DIR}/bounce.png` },
 };
 
 /** Pepper Pop: pegs whose centre is within this many board units light up. */
